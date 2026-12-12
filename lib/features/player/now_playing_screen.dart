@@ -1,0 +1,1367 @@
+import 'dart:ui';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../audio/open_audio_handler.dart';
+import '../../audio/sleep_timer.dart';
+import '../../core/providers.dart';
+import '../../data/models/track.dart';
+import '../../theme/theme_config.dart';
+import '../../theme/theme_controller.dart';
+import '../../widgets/blurred_background.dart';
+import '../../widgets/cover_art.dart';
+import '../../widgets/visualizer_view.dart';
+import '../../widgets/wavy_slider.dart';
+import '../edit/edit_track_sheet.dart';
+import '../library/library_controller.dart';
+import '../lyrics/lrc_parser.dart';
+import '../lyrics/lyrics_service.dart';
+import '../playlists/add_to_playlist_sheet.dart';
+import 'styles/player_styles.dart';
+
+class NowPlayingScreen extends ConsumerStatefulWidget {
+  const NowPlayingScreen({super.key});
+
+  @override
+  ConsumerState<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
+  // 0 = Queue, 1 = Song (default), 2 = Lyrics
+  late final PageController _sectionController;
+  int _sectionIndex = 1;
+  double? _dragSeekMs;
+  bool _showPlayerNote = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sectionController = PageController(initialPage: 1);
+  }
+
+  @override
+  void dispose() {
+    _sectionController.dispose();
+    super.dispose();
+  }
+
+  void _goToSection(int index) {
+    if (_sectionIndex == index) return;
+    setState(() => _sectionIndex = index);
+    if (_sectionController.hasClients) {
+      _sectionController.jumpToPage(index);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final track = ref.watch(currentTrackProvider).value;
+    final queue = ref.watch(queueProvider).value ?? const <Track>[];
+    final currentIdx = ref.watch(currentIndexProvider).value ?? 0;
+    final cfg = ref.watch(themeControllerProvider).config;
+
+    if (track == null) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Нет активного трека')),
+      );
+    }
+
+    final playing = ref.watch(playingProvider).value ?? false;
+    final position = ref.watch(positionProvider).value ?? Duration.zero;
+    final duration = ref.watch(durationProvider).value ?? track.duration;
+    final shuffle = ref.watch(shuffleProvider).value ?? false;
+    final repeat = ref.watch(repeatModeProvider).value ?? RepeatModeX.off;
+    final sleepTimer = ref.watch(sleepTimerProvider);
+    final handler = ref.read(audioHandlerProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final maxMs = duration.inMilliseconds.clamp(1, 1 << 30).toDouble();
+    final sliderValue =
+        (_dragSeekMs ?? position.inMilliseconds.toDouble()).clamp(0.0, maxMs);
+
+    final hasCustomBg = hasActiveCustomWallpaper(cfg, track);
+    final hideCover = cfg.hideCoverWhenWallpaper && hasCustomBg;
+    final isSongTab = _sectionIndex == 1;
+    final queueLabel =
+        queue.isEmpty ? 'Очередь' : '#${currentIdx + 1}/${queue.length}';
+
+    return Scaffold(
+      backgroundColor: scheme.surface,
+      body: BlurredBackground(
+        config: cfg,
+        track: track,
+        child: SafeArea(
+          child: Column(
+            children: [
+              // Top bar: Back | [Queue | Song | Lyrics] | Menu
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 32,
+                      ),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                    Expanded(
+                      child: _TopSectionSwitcher(
+                        selectedIndex: _sectionIndex,
+                        queueLabel: queueLabel,
+                        glass: cfg.glassPanels,
+                        onSelect: _goToSection,
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      icon: const Icon(Icons.more_vert_rounded),
+                      onSelected: (action) {
+                        switch (action) {
+                          case 'appearance':
+                            context.push('/appearance');
+                          case 'track_bg':
+                            showTrackWallpaperSheet(context, track);
+                          case 'edit':
+                            showEditTrackSheet(context, track);
+                          case 'note':
+                            _editPlayerNoteDialog(context, cfg);
+                          case 'playlist':
+                            showAddToPlaylistSheet(context, [track.key]);
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'appearance',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.palette_rounded),
+                            title: Text('Внешний вид и обои'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'track_bg',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.wallpaper_rounded),
+                            title: Text('Обои для этого трека'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'note',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.format_quote_rounded),
+                            title: Text('Настроить цитату экрана'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.edit_rounded),
+                            title: Text('Редактировать теги'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'playlist',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.playlist_add_rounded),
+                            title: Text('Добавить в плейлист'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              // Swipeable center area: Queue <-> Song <-> Lyrics
+              Expanded(
+                child: PageView(
+                  controller: _sectionController,
+                  onPageChanged: (idx) {
+                    if (_sectionIndex != idx) {
+                      setState(() => _sectionIndex = idx);
+                    }
+                  },
+                  children: [
+                    // Page 0: Inline Queue
+                    _InlineQueueView(
+                      queue: queue,
+                      currentIdx: currentIdx,
+                      glass: cfg.glassPanels,
+                      onSelectTrack: (idx) {
+                        handler.skipToQueueItem(idx);
+                      },
+                    ),
+
+                    // Page 1: Song (Cover or clean wallpaper canvas + optional note)
+                    _SongCanvasView(
+                      track: track,
+                      cfg: cfg,
+                      playing: playing,
+                      hideCover: hideCover,
+                      showNote: _showPlayerNote,
+                      onCloseNote: () =>
+                          setState(() => _showPlayerNote = false),
+                      onEditNote: () => _editPlayerNoteDialog(context, cfg),
+                    ),
+
+                    // Page 2: Inline Lyrics (like reference screenshot)
+                    _InlineLyricsView(
+                      track: track,
+                      position: position,
+                      glass: cfg.glassPanels,
+                    ),
+                  ],
+                ),
+              ),
+
+              // Reactive spectrum visualizer on Song tab
+              if (isSongTab &&
+                  cfg.showVisualizer &&
+                  cfg.visualizerStyle != VisualizerStyle.circle)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                  child: VisualizerView(
+                    style: cfg.visualizerStyle,
+                    height: 46,
+                  ),
+                ),
+
+              // Bottom anchored controls deck (stays fixed across all 3 pages)
+              _BottomControlsDeck(
+                cfg: cfg,
+                hasCustomBg: hasCustomBg,
+                isSongTab: isSongTab,
+                scheme: scheme,
+                isDark: isDark,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isSongTab) ...[
+                      // Track title, artist & Favorite button
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 22),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment:
+                                    cfg.playerStyle == PlayerStyle.minimal
+                                        ? CrossAxisAlignment.center
+                                        : CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    track.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: -0.3,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(
+                                track.favorite
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                size: 26,
+                                color: track.favorite
+                                    ? const Color(0xFFF43F5E)
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              onPressed: () => ref
+                                  .read(libraryControllerProvider.notifier)
+                                  .toggleFavorite(track.key),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+
+                    // Progress bar + timestamps
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Column(
+                        children: [
+                          StyledProgressBar(
+                            value: sliderValue,
+                            max: maxMs,
+                            style: cfg.progress,
+                            isPlaying: playing,
+                            animationSpeed: cfg.animationSpeed,
+                            onChanged: (v) => setState(() => _dragSeekMs = v),
+                            onChangeEnd: (v) {
+                              handler.seek(Duration(milliseconds: v.round()));
+                              setState(() => _dragSeekMs = null);
+                            },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  _formatDuration(
+                                    Duration(
+                                      milliseconds: sliderValue.round(),
+                                    ),
+                                  ),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                Text(
+                                  _formatDuration(duration),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 6),
+
+                    // Primary transport row (Spotify / Yandex clean look)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              Icons.shuffle_rounded,
+                              size: 24,
+                              color: shuffle
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            onPressed: handler.toggleShuffle,
+                          ),
+                          IconButton(
+                            iconSize: 38,
+                            icon: const Icon(Icons.skip_previous_rounded),
+                            onPressed: handler.skipToPrevious,
+                          ),
+                          _PlayPauseButton(
+                            playing: playing,
+                            isCardStyle: cfg.playerStyle == PlayerStyle.cards,
+                            cornerRadius: cfg.cornerRadius,
+                            onPressed: () =>
+                                playing ? handler.pause() : handler.play(),
+                          ),
+                          IconButton(
+                            iconSize: 38,
+                            icon: const Icon(Icons.skip_next_rounded),
+                            onPressed: handler.skipToNext,
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              repeat == RepeatModeX.one
+                                  ? Icons.repeat_one_rounded
+                                  : Icons.repeat_rounded,
+                              size: 24,
+                              color: repeat != RepeatModeX.off
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            onPressed: handler.cycleRepeatMode,
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    if (isSongTab) ...[
+                      const SizedBox(height: 10),
+                      // Sleek bottom utility strip
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _UtilityIconButton(
+                              icon: Icons.lyrics_rounded,
+                              label: 'Текст',
+                              active: _sectionIndex == 2,
+                              onTap: () => _goToSection(2),
+                            ),
+                            _UtilityIconButton(
+                              icon: Icons.equalizer_rounded,
+                              label: 'Звук',
+                              onTap: () => context.push('/equalizer'),
+                            ),
+                            _UtilityIconButton(
+                              icon: sleepTimer.active
+                                  ? Icons.bedtime_rounded
+                                  : Icons.bedtime_outlined,
+                              label: 'Таймер',
+                              active: sleepTimer.active,
+                              onTap: () => showSleepTimerSheet(context, ref),
+                            ),
+                            _UtilityIconButton(
+                              icon: Icons.format_quote_rounded,
+                              label: 'Цитата',
+                              active: _showPlayerNote,
+                              onTap: () => setState(
+                                () => _showPlayerNote = !_showPlayerNote,
+                              ),
+                            ),
+                            _UtilityIconButton(
+                              icon: Icons.palette_rounded,
+                              label: 'Вид',
+                              onTap: () => context.push('/appearance'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editPlayerNoteDialog(
+    BuildContext context,
+    ThemeConfig cfg,
+  ) async {
+    final ctrl = TextEditingController(text: cfg.playerNote);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Цитата на экране плеера'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            hintText: 'Введите надпись или цитату...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await ref
+                  .read(themeControllerProvider.notifier)
+                  .updateConfig(cfg.copyWith(playerNote: ctrl.text.trim()));
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) setState(() => _showPlayerNote = true);
+            },
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatDuration(Duration d) {
+    final totalSec = d.inSeconds.clamp(0, 359999);
+    final mins = totalSec ~/ 60;
+    final secs = totalSec % 60;
+    return '$mins:${secs.toString().padLeft(2, '0')}';
+  }
+}
+
+class _TopSectionSwitcher extends StatelessWidget {
+  const _TopSectionSwitcher({
+    required this.selectedIndex,
+    required this.queueLabel,
+    required this.glass,
+    required this.onSelect,
+  });
+
+  final int selectedIndex;
+  final String queueLabel;
+  final bool glass;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final items = [
+      (Icons.queue_music_rounded, queueLabel),
+      (Icons.music_note_rounded, 'Песня'),
+      (Icons.lyrics_rounded, 'Текст'),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh
+            .withValues(alpha: glass ? 0.45 : 0.78),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.10),
+        ),
+      ),
+      child: Row(
+        children: List.generate(items.length, (i) {
+          final active = selectedIndex == i;
+          final (icon, label) = items[i];
+          return Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => onSelect(i),
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                decoration: active
+                    ? BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: scheme.primary.withValues(alpha: 0.45),
+                        ),
+                      )
+                    : null,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 16,
+                      color: active ? scheme.primary : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            fontWeight:
+                                active ? FontWeight.w700 : FontWeight.w500,
+                            color: active
+                                ? scheme.onSurface
+                                : scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+class _SongCanvasView extends StatelessWidget {
+  const _SongCanvasView({
+    required this.track,
+    required this.cfg,
+    required this.playing,
+    required this.hideCover,
+    required this.showNote,
+    required this.onCloseNote,
+    required this.onEditNote,
+  });
+
+  final Track track;
+  final ThemeConfig cfg;
+  final bool playing;
+  final bool hideCover;
+  final bool showNote;
+  final VoidCallback onCloseNote;
+  final VoidCallback onEditNote;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        if (!hideCover)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final pad = cfg.playerStyle == PlayerStyle.bigCover ? 22.0 : 44.0;
+              final baseArt = (constraints.maxWidth - pad)
+                  .clamp(180.0, constraints.maxHeight - 16);
+
+              Widget coverWidget;
+              if (cfg.playerStyle == PlayerStyle.vinyl) {
+                coverWidget = VinylCoverWidget(
+                  track: track,
+                  size: baseArt,
+                  isPlaying: playing,
+                  animationSpeed: cfg.animationSpeed,
+                );
+              } else if (cfg.playerStyle == PlayerStyle.minimal) {
+                coverWidget = CoverArt(
+                  track: track,
+                  size: baseArt * 0.76,
+                  borderRadius: cfg.cornerRadius,
+                  shape: cfg.coverShape,
+                  elevation: 8,
+                );
+              } else {
+                coverWidget = CoverArt(
+                  track: track,
+                  size: baseArt,
+                  borderRadius: cfg.cornerRadius + 4,
+                  shape: cfg.coverShape,
+                  elevation: cfg.playerStyle == PlayerStyle.bigCover ? 18 : 14,
+                );
+              }
+
+              if (cfg.showVisualizer &&
+                  cfg.visualizerStyle == VisualizerStyle.circle) {
+                coverWidget = Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: VisualizerView(
+                    style: VisualizerStyle.circle,
+                    child: coverWidget,
+                  ),
+                );
+              }
+
+              return Center(child: coverWidget);
+            },
+          )
+        else
+          // Clean open canvas so photo/video wallpaper fills the screen
+          const SizedBox.expand(),
+
+        if (showNote)
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 12,
+            child: _PlayerNoteOverlay(
+              note: cfg.playerNote,
+              radius: cfg.cornerRadius,
+              glass: cfg.glassPanels,
+              onClose: onCloseNote,
+              onEdit: onEditNote,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _InlineQueueView extends StatelessWidget {
+  const _InlineQueueView({
+    required this.queue,
+    required this.currentIdx,
+    required this.glass,
+    required this.onSelectTrack,
+  });
+
+  final List<Track> queue;
+  final int currentIdx;
+  final bool glass;
+  final ValueChanged<int> onSelectTrack;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (queue.isEmpty) {
+      return const Center(child: Text('Очередь пуста'));
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow
+            .withValues(alpha: glass ? 0.56 : 0.88),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Row(
+              children: [
+                Text(
+                  'Очередь воспроизведения',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                Text(
+                  '${currentIdx + 1} / ${queue.length}',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelMedium
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: queue.length,
+              itemBuilder: (_, idx) {
+                final item = queue[idx];
+                final active = idx == currentIdx;
+                return ListTile(
+                  dense: true,
+                  leading: CoverArt(
+                    track: item,
+                    size: 42,
+                    borderRadius: 10,
+                  ),
+                  title: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                      color: active ? scheme.primary : null,
+                    ),
+                  ),
+                  subtitle: Text(
+                    item.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: active
+                      ? Icon(
+                          Icons.graphic_eq_rounded,
+                          color: scheme.primary,
+                          size: 20,
+                        )
+                      : null,
+                  onTap: () => onSelectTrack(idx),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineLyricsView extends ConsumerStatefulWidget {
+  const _InlineLyricsView({
+    required this.track,
+    required this.position,
+    required this.glass,
+  });
+
+  final Track track;
+  final Duration position;
+  final bool glass;
+
+  @override
+  ConsumerState<_InlineLyricsView> createState() => _InlineLyricsViewState();
+}
+
+class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
+  final ScrollController _scrollCtrl = ScrollController();
+  LyricsResult? _result;
+  bool _loading = true;
+  String? _loadedKey;
+  String? _loadedOverride;
+  int _lastActiveLine = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(widget.track);
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineLyricsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.track.key != _loadedKey ||
+        widget.track.overrideLyrics != _loadedOverride) {
+      _load(widget.track);
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load(Track track) async {
+    setState(() {
+      _loading = true;
+      _loadedKey = track.key;
+      _loadedOverride = track.overrideLyrics;
+      _lastActiveLine = -1;
+    });
+    final allowLrclib = ref.read(lrclibEnabledProvider);
+    final res = await ref
+        .read(lyricsServiceProvider)
+        .loadLyrics(track, allowLrclib: allowLrclib);
+    if (!mounted || _loadedKey != track.key) return;
+    setState(() {
+      _result = res;
+      _loading = false;
+    });
+  }
+
+  void _scrollToLine(int idx) {
+    if (idx < 0 || !_scrollCtrl.hasClients) return;
+    final targetOffset = (idx * 44.0 - 110).clamp(
+      0.0,
+      _scrollCtrl.position.maxScrollExtent,
+    );
+    _scrollCtrl.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final lrclibEnabled = ref.watch(lrclibEnabledProvider);
+    final parsed = _result?.parsed;
+    final activeIdx = (parsed != null && parsed.isSynced)
+        ? LrcParser.activeLineIndex(parsed.lines, widget.position)
+        : -1;
+
+    if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
+      _lastActiveLine = activeIdx;
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _scrollToLine(activeIdx));
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow
+            .withValues(alpha: widget.glass ? 0.56 : 0.88),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          // Header row matching user's screenshot: Title + Gear/Settings icon
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 6, 8),
+            child: Row(
+              children: [
+                const SizedBox(width: 36),
+                Expanded(
+                  child: Text(
+                    widget.track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.settings_rounded, size: 22),
+                  tooltip: 'Настройки текста',
+                  onPressed: () =>
+                      _showLyricsSettings(context, widget.track, lrclibEnabled),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: Colors.white.withValues(alpha: 0.10)),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : parsed == null || parsed.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'В песню не включен текст',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(
+                                      color: scheme.onSurface
+                                          .withValues(alpha: 0.9),
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                              ),
+                              const SizedBox(height: 18),
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 22,
+                                    vertical: 12,
+                                  ),
+                                  side: BorderSide(
+                                    color:
+                                        Colors.white.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    _editLyricsDialog(context, widget.track),
+                                child: const Text('Редактировать текст'),
+                              ),
+                              const SizedBox(height: 10),
+                              TextButton.icon(
+                                onPressed: () async {
+                                  if (!lrclibEnabled) {
+                                    await ref
+                                        .read(lrclibEnabledProvider.notifier)
+                                        .setEnabled(true);
+                                  }
+                                  await _load(widget.track);
+                                },
+                                icon: const Icon(Icons.search_rounded, size: 18),
+                                label: Text(
+                                  lrclibEnabled
+                                      ? 'Повторить поиск (LRCLIB)'
+                                      : 'Найти текст онлайн (LRCLIB)',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : Stack(
+                        children: [
+                          ListView.builder(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 64),
+                            itemCount: parsed.lines.length,
+                            itemBuilder: (_, idx) {
+                              final line = parsed.lines[idx];
+                              final isActive = idx == activeIdx;
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: line.time == null
+                                    ? null
+                                    : () => ref
+                                        .read(audioHandlerProvider)
+                                        .seek(line.time!),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
+                                    horizontal: 6,
+                                  ),
+                                  child: Text(
+                                    line.text,
+                                    textAlign: TextAlign.center,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium
+                                        ?.copyWith(
+                                          height: 1.35,
+                                          fontWeight: isActive
+                                              ? FontWeight.w800
+                                              : FontWeight.w500,
+                                          color: parsed.isSynced
+                                              ? (isActive
+                                                  ? scheme.primary
+                                                  : scheme.onSurface
+                                                      .withValues(alpha: 0.5))
+                                              : scheme.onSurface,
+                                        ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          Positioned(
+                            right: 12,
+                            bottom: 12,
+                            child: FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  _editLyricsDialog(context, widget.track),
+                              icon: const Icon(Icons.edit_rounded, size: 16),
+                              label: const Text('Редактировать'),
+                            ),
+                          ),
+                        ],
+                      ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showLyricsSettings(
+    BuildContext context,
+    Track track,
+    bool lrclibEnabled,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return Consumer(
+          builder: (context, ref, _) {
+            final online = ref.watch(lrclibEnabledProvider);
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.edit_note_rounded),
+                      title: const Text('Редактировать текст'),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _editLyricsDialog(this.context, track);
+                      },
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.cloud_outlined),
+                      title: const Text('Онлайн-поиск текстов (LRCLIB)'),
+                      subtitle: const Text('По умолчанию выключено'),
+                      value: online,
+                      onChanged: (v) async {
+                        await ref
+                            .read(lrclibEnabledProvider.notifier)
+                            .setEnabled(v);
+                        await _load(track);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _editLyricsDialog(BuildContext context, Track track) async {
+    final ctrl = TextEditingController(text: _result?.raw ?? '');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Редактировать текст'),
+        content: TextField(
+          controller: ctrl,
+          minLines: 8,
+          maxLines: 14,
+          decoration: const InputDecoration(
+            hintText: 'Вставьте текст или LRC с тайм-кодами [00:12.34]...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await ref
+                  .read(libraryControllerProvider.notifier)
+                  .saveTrackOverride(
+                    trackKey: track.key,
+                    title: track.overrideTitle,
+                    artist: track.overrideArtist,
+                    album: track.overrideAlbum,
+                    lyrics: ctrl.text,
+                    keepExistingCoverIfNull: true,
+                    keepExistingBgIfNull: true,
+                  );
+              if (ctx.mounted) Navigator.pop(ctx);
+              await _load(track.copyWith(overrideLyrics: ctrl.text));
+            },
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlayPauseButton extends StatelessWidget {
+  const _PlayPauseButton({
+    required this.playing,
+    required this.isCardStyle,
+    required this.cornerRadius,
+    required this.onPressed,
+  });
+
+  final bool playing;
+  final bool isCardStyle;
+  final double cornerRadius;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgColor = isDark ? Colors.white : scheme.primary;
+    final fgColor = isDark ? Colors.black : scheme.onPrimary;
+
+    return Container(
+      decoration: BoxDecoration(
+        shape: isCardStyle ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: isCardStyle ? BorderRadius.circular(cornerRadius) : null,
+        boxShadow: [
+          BoxShadow(
+            color: scheme.primary.withValues(alpha: 0.32),
+            blurRadius: 22,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: bgColor,
+        shape: isCardStyle
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(cornerRadius),
+              )
+            : const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox(
+            width: 68,
+            height: 68,
+            child: Icon(
+              playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: 38,
+              color: fgColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomControlsDeck extends StatelessWidget {
+  const _BottomControlsDeck({
+    required this.cfg,
+    required this.hasCustomBg,
+    required this.isSongTab,
+    required this.scheme,
+    required this.isDark,
+    required this.child,
+  });
+
+  final ThemeConfig cfg;
+  final bool hasCustomBg;
+  final bool isSongTab;
+  final ColorScheme scheme;
+  final bool isDark;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final useGlassDeck =
+        cfg.playerStyle == PlayerStyle.cards || (hasCustomBg && cfg.glassPanels);
+
+    if (!useGlassDeck) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: isSongTab ? 12 : 10, top: 4),
+        child: child,
+      );
+    }
+
+    final panelBg = (isDark ? Colors.black : scheme.surfaceContainerHigh)
+        .withValues(alpha: cfg.glassPanels ? 0.46 : 0.85);
+    final radius = cfg.cornerRadius.clamp(14.0, 28.0);
+
+    final inner = Container(
+      padding: EdgeInsets.fromLTRB(4, isSongTab ? 14 : 10, 4, 10),
+      decoration: BoxDecoration(
+        color: panelBg,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+        ),
+      ),
+      child: child,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: cfg.glassPanels
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: inner,
+              ),
+            )
+          : inner,
+    );
+  }
+}
+
+class _PlayerNoteOverlay extends StatelessWidget {
+  const _PlayerNoteOverlay({
+    required this.note,
+    required this.radius,
+    required this.glass,
+    required this.onClose,
+    required this.onEdit,
+  });
+
+  final String note;
+  final double radius;
+  final bool glass;
+  final VoidCallback onClose;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasText = note.trim().isNotEmpty;
+
+    final card = Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh
+            .withValues(alpha: glass ? 0.72 : 0.94),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.32),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.format_quote_rounded, color: scheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              hasText
+                  ? note
+                  : 'Цитата не задана. Нажмите карандаш, чтобы добавить текст.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: hasText
+                        ? scheme.onSurface
+                        : scheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit_rounded, size: 19),
+            tooltip: 'Редактировать',
+            onPressed: onEdit,
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 19),
+            tooltip: 'Скрыть',
+            onPressed: onClose,
+          ),
+        ],
+      ),
+    );
+
+    if (!glass) return card;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: card,
+      ),
+    );
+  }
+}
+
+class _UtilityIconButton extends StatelessWidget {
+  const _UtilityIconButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = active ? scheme.primary : scheme.onSurfaceVariant;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: color,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

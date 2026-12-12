@@ -1,0 +1,489 @@
+package com.openplayer.app
+
+import android.content.ContentUris
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Size
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.concurrent.Executors
+
+class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCallHandler {
+    private val executor = Executors.newFixedThreadPool(3)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "scan" -> {
+                val minDurationMs = call.argument<Int>("minDurationMs") ?: 10000
+                executor.execute {
+                    try {
+                        val tracks = queryAudio(minDurationMs)
+                        mainHandler.post { result.success(tracks) }
+                    } catch (e: Exception) {
+                        mainHandler.post { result.error("SCAN_ERROR", e.message, null) }
+                    }
+                }
+            }
+            "extractCover" -> {
+                val uriStr = call.argument<String>("uri") ?: ""
+                val path = call.argument<String>("path") ?: ""
+                val albumId = call.argument<Number>("albumId")?.toLong() ?: 0L
+                val destPath = call.argument<String>("destPath") ?: ""
+                executor.execute {
+                    val ok = extractCoverToFile(uriStr, path, albumId, destPath)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun isDecodableImage(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.size < 32) return false
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun writeImageBytes(destFile: File, bytes: ByteArray): Boolean {
+        if (!isDecodableImage(bytes)) return false
+        return try {
+            FileOutputStream(destFile).use { it.write(bytes) }
+            destFile.exists() && destFile.length() > 32
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractViaRetriever(uriStr: String, path: String): ByteArray? {
+        // 1a. Try ParcelFileDescriptor (most reliable under Scoped Storage / ColorOS / MIUI)
+        if (uriStr.isNotEmpty()) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                context.contentResolver.openFileDescriptor(Uri.parse(uriStr), "r")?.use { pfd ->
+                    retriever.setDataSource(pfd.fileDescriptor)
+                    val pic = retriever.embeddedPicture
+                    if (isDecodableImage(pic)) return pic
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+
+        // 1b. Try Context + Uri
+        if (uriStr.isNotEmpty()) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uriStr))
+                val pic = retriever.embeddedPicture
+                if (isDecodableImage(pic)) return pic
+            } catch (_: Exception) {
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+
+        // 1c. Try raw file path
+        if (path.isNotEmpty()) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                val pic = retriever.embeddedPicture
+                if (isDecodableImage(pic)) return pic
+            } catch (_: Exception) {
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+        }
+        return null
+    }
+
+    private fun openAudioStream(uriStr: String, path: String): InputStream? {
+        if (uriStr.isNotEmpty()) {
+            try {
+                val s = context.contentResolver.openInputStream(Uri.parse(uriStr))
+                if (s != null) return s
+            } catch (_: Exception) {}
+        }
+        if (path.isNotEmpty()) {
+            try {
+                val f = File(path)
+                if (f.exists() && f.canRead()) return FileInputStream(f)
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun readHeadBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        var total = 0
+        while (total < maxBytes) {
+            val toRead = minOf(buf.size, maxBytes - total)
+            val n = input.read(buf, 0, toRead)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return out.toByteArray()
+    }
+
+    private fun readSyncSafeInt(data: ByteArray, offset: Int): Int {
+        return ((data[offset].toInt() and 0x7F) shl 21) or
+            ((data[offset + 1].toInt() and 0x7F) shl 14) or
+            ((data[offset + 2].toInt() and 0x7F) shl 7) or
+            (data[offset + 3].toInt() and 0x7F)
+    }
+
+    private fun readBigEndianInt(data: ByteArray, offset: Int): Int {
+        return ((data[offset].toInt() and 0xFF) shl 24) or
+            ((data[offset + 1].toInt() and 0xFF) shl 16) or
+            ((data[offset + 2].toInt() and 0xFF) shl 8) or
+            (data[offset + 3].toInt() and 0xFF)
+    }
+
+    private fun readBigEndian24(data: ByteArray, offset: Int): Int {
+        return ((data[offset].toInt() and 0xFF) shl 16) or
+            ((data[offset + 1].toInt() and 0xFF) shl 8) or
+            (data[offset + 2].toInt() and 0xFF)
+    }
+
+    private fun undoUnsync(src: ByteArray, start: Int, end: Int): ByteArray {
+        val out = ByteArrayOutputStream(end - start)
+        var i = start
+        while (i < end) {
+            val b = src[i].toInt() and 0xFF
+            out.write(b)
+            if (b == 0xFF && i + 1 < end && (src[i + 1].toInt() and 0xFF) == 0x00) {
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun findImageMagicOffset(data: ByteArray, start: Int, end: Int): Int {
+        val limit = minOf(end, start + 512)
+        for (i in start until limit - 4) {
+            val b0 = data[i].toInt() and 0xFF
+            val b1 = data[i + 1].toInt() and 0xFF
+            val b2 = data[i + 2].toInt() and 0xFF
+            val b3 = data[i + 3].toInt() and 0xFF
+            // JPEG: FF D8 FF
+            if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return i
+            // PNG: 89 50 4E 47
+            if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return i
+            // WEBP: RIFF....WEBP
+            if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+                i + 11 < end &&
+                data[i + 8].toInt() == 0x57 &&
+                data[i + 9].toInt() == 0x45 &&
+                data[i + 10].toInt() == 0x42 &&
+                data[i + 11].toInt() == 0x50
+            ) {
+                return i
+            }
+            // GIF8
+            if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return i
+        }
+        return -1
+    }
+
+    /// Direct binary tag extractor for ID3v2 (MP3), FLAC, and MP4/M4A.
+    /// Recovers covers from Telegram/VK/SoundCloud audio files that MediaMetadataRetriever skips.
+    private fun extractEmbeddedArtDirectly(uriStr: String, path: String): ByteArray? {
+        return try {
+            val data = openAudioStream(uriStr, path)?.use { stream ->
+                readHeadBytes(stream, 6 * 1024 * 1024)
+            } ?: return null
+            if (data.size < 16) return null
+
+            // 1. ID3v2 header ("ID3")
+            if (data[0] == 'I'.code.toByte() &&
+                data[1] == 'D'.code.toByte() &&
+                data[2] == '3'.code.toByte()
+            ) {
+                val version = data[3].toInt() and 0xFF
+                val flags = data[5].toInt() and 0xFF
+                val tagSize = readSyncSafeInt(data, 6)
+                val tagEnd = minOf(data.size, 10 + tagSize)
+                val globalUnsync = (flags and 0x80) != 0
+
+                val body = if (globalUnsync && version <= 3) {
+                    undoUnsync(data, 10, tagEnd)
+                } else {
+                    data.copyOfRange(10, tagEnd)
+                }
+
+                var pos = 0
+                // Skip extended header if present
+                if ((flags and 0x40) != 0 && body.size >= 4) {
+                    val extSize = if (version == 4) readSyncSafeInt(body, 0) else readBigEndianInt(body, 0)
+                    pos += if (version == 4) extSize else (4 + extSize)
+                }
+
+                while (pos + (if (version == 2) 6 else 10) <= body.size) {
+                    if (body[pos].toInt() == 0) break
+                    val frameId: String
+                    val frameSize: Int
+                    val headerLen: Int
+                    var frameUnsync = false
+
+                    if (version == 2) {
+                        frameId = String(body, pos, 3, Charsets.ISO_8859_1)
+                        frameSize = readBigEndian24(body, pos + 3)
+                        headerLen = 6
+                    } else {
+                        frameId = String(body, pos, 4, Charsets.ISO_8859_1)
+                        var sz = if (version == 4) {
+                            readSyncSafeInt(body, pos + 4)
+                        } else {
+                            readBigEndianInt(body, pos + 4)
+                        }
+                        // Some encoders mistakenly write non-syncsafe sizes in ID3v2.4
+                        if (version == 4 && (pos + 10 + sz > body.size || sz <= 0)) {
+                            val alt = readBigEndianInt(body, pos + 4)
+                            if (alt > 0 && pos + 10 + alt <= body.size) sz = alt
+                        }
+                        frameSize = sz
+                        val f2 = body[pos + 9].toInt() and 0xFF
+                        frameUnsync = version == 4 && (f2 and 0x02) != 0
+                        headerLen = 10
+                    }
+
+                    if (frameSize <= 0 || pos + headerLen + frameSize > body.size) break
+                    val payloadStart = pos + headerLen
+                    val payloadEnd = payloadStart + frameSize
+
+                    if (frameId == "APIC" || frameId == "PIC") {
+                        val payload = if (frameUnsync) {
+                            undoUnsync(body, payloadStart, payloadEnd)
+                        } else {
+                            body.copyOfRange(payloadStart, payloadEnd)
+                        }
+                        val imgStart = findImageMagicOffset(payload, 0, payload.size)
+                        if (imgStart >= 0 && imgStart < payload.size - 32) {
+                            val imgBytes = payload.copyOfRange(imgStart, payload.size)
+                            if (isDecodableImage(imgBytes)) return imgBytes
+                        }
+                    }
+                    pos = payloadEnd
+                }
+            }
+
+            // 2. FLAC ("fLaC")
+            if (data[0] == 'f'.code.toByte() &&
+                data[1] == 'L'.code.toByte() &&
+                data[2] == 'a'.code.toByte() &&
+                data[3] == 'C'.code.toByte()
+            ) {
+                var pos = 4
+                while (pos + 4 <= data.size) {
+                    val header = data[pos].toInt() and 0xFF
+                    val isLast = (header and 0x80) != 0
+                    val blockType = header and 0x7F
+                    val blockLen = readBigEndian24(data, pos + 1)
+                    pos += 4
+                    if (blockLen < 0 || pos + blockLen > data.size) break
+                    if (blockType == 6 && blockLen > 32) {
+                        val imgStart = findImageMagicOffset(data, pos, pos + blockLen)
+                        if (imgStart >= 0) {
+                            val imgBytes = data.copyOfRange(imgStart, pos + blockLen)
+                            if (isDecodableImage(imgBytes)) return imgBytes
+                        }
+                    }
+                    pos += blockLen
+                    if (isLast) break
+                }
+            }
+
+            // 3. MP4 / M4A ("ftyp" at offset 4) -> find "covr" atom -> "data" atom
+            if (data.size > 12 &&
+                data[4] == 'f'.code.toByte() &&
+                data[5] == 't'.code.toByte() &&
+                data[6] == 'y'.code.toByte() &&
+                data[7] == 'p'.code.toByte()
+            ) {
+                for (i in 0 until data.size - 24) {
+                    if (data[i] == 'c'.code.toByte() &&
+                        data[i + 1] == 'o'.code.toByte() &&
+                        data[i + 2] == 'v'.code.toByte() &&
+                        data[i + 3] == 'r'.code.toByte()
+                    ) {
+                        // Look for "data" box right after covr
+                        val searchEnd = minOf(data.size - 16, i + 64)
+                        for (j in i + 4 until searchEnd) {
+                            if (data[j] == 'd'.code.toByte() &&
+                                data[j + 1] == 'a'.code.toByte() &&
+                                data[j + 2] == 't'.code.toByte() &&
+                                data[j + 3] == 'a'.code.toByte()
+                            ) {
+                                val boxSize = readBigEndianInt(data, j - 4)
+                                val imgStart = j + 12
+                                val imgEnd = (j - 4) + boxSize
+                                if (boxSize > 20 && imgStart < imgEnd && imgEnd <= data.size) {
+                                    val imgBytes = data.copyOfRange(imgStart, imgEnd)
+                                    if (isDecodableImage(imgBytes)) return imgBytes
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractCoverToFile(
+        uriStr: String,
+        path: String,
+        albumId: Long,
+        destPath: String,
+    ): Boolean {
+        if (destPath.isEmpty()) return false
+        val destFile = File(destPath)
+        destFile.parentFile?.mkdirs()
+
+        // 1. MediaMetadataRetriever (FileDescriptor -> ContentUri -> Raw Path)
+        val mmrBytes = extractViaRetriever(uriStr, path)
+        if (mmrBytes != null && writeImageBytes(destFile, mmrBytes)) {
+            return true
+        }
+
+        // 2. Direct binary ID3v2 / FLAC / MP4 embedded cover parser via ContentResolver stream
+        val directBytes = extractEmbeddedArtDirectly(uriStr, path)
+        if (directBytes != null && writeImageBytes(destFile, directBytes)) {
+            return true
+        }
+
+        // 3. Android 10+ MediaStore ALBUM thumbnail (most reliable on ColorOS / Realme / Xiaomi / Samsung)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && albumId > 0) {
+            try {
+                val albumUri = ContentUris.withAppendedId(
+                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
+                    albumId,
+                )
+                val bmp = context.contentResolver.loadThumbnail(albumUri, Size(600, 600), null)
+                FileOutputStream(destFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                bmp.recycle()
+                if (destFile.exists() && destFile.length() > 32) return true
+            } catch (_: Exception) {}
+        }
+
+        // 4. Android 10+ MediaStore AUDIO item thumbnail
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.isNotEmpty()) {
+            try {
+                val bmp = context.contentResolver.loadThumbnail(
+                    Uri.parse(uriStr),
+                    Size(600, 600),
+                    null,
+                )
+                FileOutputStream(destFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                bmp.recycle()
+                if (destFile.exists() && destFile.length() > 32) return true
+            } catch (_: Exception) {}
+        }
+
+        // 5. Legacy MediaStore album art URI
+        if (albumId > 0) {
+            try {
+                val artUri = ContentUris.withAppendedId(
+                    Uri.parse("content://media/external/audio/albumart"),
+                    albumId,
+                )
+                context.contentResolver.openInputStream(artUri)?.use { input ->
+                    val bytes = input.readBytes()
+                    if (writeImageBytes(destFile, bytes)) return true
+                }
+            } catch (_: Exception) {}
+        }
+
+        return false
+    }
+
+    private fun queryAudio(minDurationMs: Int): List<Map<String, Any?>> {
+        val list = ArrayList<Map<String, Any?>>()
+        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DATE_ADDED,
+        )
+
+        val selection =
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%') AND ${MediaStore.Audio.Media.DURATION} >= ?"
+        val selectionArgs = arrayOf(minDurationMs.toString())
+        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+
+        context.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val path = cursor.getString(dataCol) ?: continue
+                val file = File(path)
+                val folder = file.parent ?: ""
+                val contentUri = ContentUris.withAppendedId(uri, id).toString()
+
+                list.add(
+                    mapOf(
+                        "id" to id,
+                        "uri" to contentUri,
+                        "path" to path,
+                        "folder" to folder,
+                        "title" to (cursor.getString(titleCol) ?: file.nameWithoutExtension),
+                        "artist" to (cursor.getString(artistCol) ?: "<unknown>"),
+                        "album" to (cursor.getString(albumCol) ?: "<unknown>"),
+                        "albumId" to cursor.getLong(albumIdCol),
+                        "durationMs" to cursor.getLong(durCol),
+                        "size" to cursor.getLong(sizeCol),
+                        "mime" to (cursor.getString(mimeCol) ?: "audio/mpeg"),
+                        "dateAdded" to cursor.getLong(dateCol),
+                    )
+                )
+            }
+        }
+        return list
+    }
+}
