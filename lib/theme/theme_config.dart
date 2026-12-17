@@ -53,6 +53,7 @@ class ThemeConfig {
     this.playerNote = '',
     this.hideCoverWhenWallpaper = true,
     this.noCoverStyle = NoCoverStyle.wallpaperOrGradient,
+    this.lockscreenPlayerEnabled = true,
   });
 
   static const List<String> availableFonts = [
@@ -89,6 +90,7 @@ class ThemeConfig {
   final String playerNote;
   final bool hideCoverWhenWallpaper;
   final NoCoverStyle noCoverStyle;
+  final bool lockscreenPlayerEnabled;
 
   BoxFit get boxFit => toBoxFit(bgFit);
 
@@ -155,6 +157,7 @@ class ThemeConfig {
     String? playerNote,
     bool? hideCoverWhenWallpaper,
     NoCoverStyle? noCoverStyle,
+    bool? lockscreenPlayerEnabled,
   }) {
     return ThemeConfig(
       mode: mode ?? this.mode,
@@ -185,6 +188,8 @@ class ThemeConfig {
       hideCoverWhenWallpaper:
           hideCoverWhenWallpaper ?? this.hideCoverWhenWallpaper,
       noCoverStyle: noCoverStyle ?? this.noCoverStyle,
+      lockscreenPlayerEnabled:
+          lockscreenPlayerEnabled ?? this.lockscreenPlayerEnabled,
     );
   }
 
@@ -216,6 +221,7 @@ class ThemeConfig {
       'playerNote': playerNote,
       'hideCoverWhenWallpaper': hideCoverWhenWallpaper,
       'noCoverStyle': noCoverStyle.name,
+      'lockscreenPlayerEnabled': lockscreenPlayerEnabled,
     };
   }
 
@@ -295,6 +301,9 @@ class ThemeConfig {
         map['noCoverStyle'],
         def.noCoverStyle,
       ),
+      lockscreenPlayerEnabled: map['lockscreenPlayerEnabled'] is bool
+          ? map['lockscreenPlayerEnabled'] as bool
+          : def.lockscreenPlayerEnabled,
     );
   }
 
@@ -340,7 +349,8 @@ class ThemeConfig {
           visualizerStyle == other.visualizerStyle &&
           playerNote == other.playerNote &&
           hideCoverWhenWallpaper == other.hideCoverWhenWallpaper &&
-          noCoverStyle == other.noCoverStyle;
+          noCoverStyle == other.noCoverStyle &&
+          lockscreenPlayerEnabled == other.lockscreenPlayerEnabled;
 
   @override
   int get hashCode => Object.hashAll([
@@ -369,5 +379,6 @@ class ThemeConfig {
         playerNote,
         hideCoverWhenWallpaper,
         noCoverStyle,
+        lockscreenPlayerEnabled,
       ]);
 }

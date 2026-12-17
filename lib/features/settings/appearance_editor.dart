@@ -446,6 +446,23 @@ class AppearanceEditorScreen extends ConsumerWidget {
                 ),
 
                 const SizedBox(height: 18),
+                _SectionTitle('Экран блокировки (живой фон)'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Полноэкранный плеер поверх блокировки'),
+                  subtitle: const Text(
+                    'Проигрывает видео-обои, фото или анимированный фон прямо на экране блокировки',
+                  ),
+                  value: cfg.lockscreenPlayerEnabled,
+                  onChanged: (v) =>
+                      update(cfg.copyWith(lockscreenPlayerEnabled: v)),
+                ),
+                if (cfg.lockscreenPlayerEnabled) ...[
+                  const SizedBox(height: 6),
+                  const _LockscreenPermissionCard(),
+                ],
+
+                const SizedBox(height: 18),
                 _SectionTitle('Интерфейс и анимации'),
                 _SliderRow(
                   label: 'Скорость анимаций',
@@ -749,6 +766,123 @@ class _LivePreviewBanner extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LockscreenPermissionCard extends ConsumerStatefulWidget {
+  const _LockscreenPermissionCard();
+
+  @override
+  ConsumerState<_LockscreenPermissionCard> createState() =>
+      _LockscreenPermissionCardState();
+}
+
+class _LockscreenPermissionCardState
+    extends ConsumerState<_LockscreenPermissionCard>
+    with WidgetsBindingObserver {
+  bool _hasPermission = false;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _check();
+    }
+  }
+
+  Future<void> _check() async {
+    final ok = await ref
+        .read(audioHandlerProvider)
+        .hasLockscreenOverlayPermission();
+    if (mounted) {
+      setState(() {
+        _hasPermission = ok;
+        _loaded = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final handler = ref.read(audioHandlerProvider);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: (_hasPermission ? scheme.primary : scheme.outlineVariant)
+              .withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _hasPermission
+                    ? Icons.verified_rounded
+                    : Icons.lock_open_rounded,
+                size: 20,
+                color: _hasPermission ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  !_loaded
+                      ? 'Проверка разрешения...'
+                      : _hasPermission
+                          ? 'Показ поверх блокировки разрешён'
+                          : 'Чтобы живое видео открывалось даже из фона, выдайте право «Поверх других окон»',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: _hasPermission
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                        fontWeight: _hasPermission ? FontWeight.w600 : null,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (!_hasPermission)
+                FilledButton.tonalIcon(
+                  onPressed: () async {
+                    await handler.requestLockscreenOverlayPermission();
+                  },
+                  icon: const Icon(Icons.layers_rounded, size: 18),
+                  label: const Text('Разрешить поверх блокировки'),
+                ),
+              OutlinedButton.icon(
+                onPressed: handler.openLockscreenPreview,
+                icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
+                label: const Text('Предпросмотр'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

@@ -58,7 +58,8 @@ class CoverArt extends ConsumerStatefulWidget {
   ConsumerState<CoverArt> createState() => _CoverArtState();
 }
 
-class _CoverArtState extends ConsumerState<CoverArt> {
+class _CoverArtState extends ConsumerState<CoverArt>
+    with WidgetsBindingObserver {
   String? _resolvedPath;
   String? _lastKey;
   VideoPlayerController? _videoCtrl;
@@ -67,7 +68,24 @@ class _CoverArtState extends ConsumerState<CoverArt> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _resolve();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final ctrl = _videoCtrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    if (state == AppLifecycleState.resumed) {
+      if (!ctrl.value.isPlaying) {
+        ctrl.play();
+      }
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (ctrl.value.isPlaying) {
+        ctrl.pause();
+      }
+    }
   }
 
   @override
@@ -82,6 +100,7 @@ class _CoverArtState extends ConsumerState<CoverArt> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _disposeVideo();
     super.dispose();
   }
