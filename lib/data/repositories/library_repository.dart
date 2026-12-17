@@ -85,6 +85,7 @@ class LibraryRepository {
         playCount: st?.playCount ?? 0,
         lastPlayedAt: st?.lastPlayedAt,
         favorite: st?.favorite ?? false,
+        totalListenMs: st?.totalListenMs ?? 0,
       );
     }).toList();
   }
@@ -213,6 +214,7 @@ class LibraryRepository {
             playCount: Value(existing?.playCount ?? 0),
             lastPlayedAt: Value(existing?.lastPlayedAt),
             favorite: Value(nextFav),
+            totalListenMs: Value(existing?.totalListenMs ?? 0),
           ),
         );
     return nextFav;
@@ -223,13 +225,71 @@ class LibraryRepository {
           ..where((s) => s.trackKey.equals(trackKey)))
         .getSingleOrNull();
     final now = DateTime.now().millisecondsSinceEpoch;
+    await _db.transaction(() async {
+      await _db.into(_db.dbTrackStats).insertOnConflictUpdate(
+            DbTrackStatsCompanion.insert(
+              trackKey: trackKey,
+              playCount: Value((existing?.playCount ?? 0) + 1),
+              lastPlayedAt: Value(now),
+              favorite: Value(existing?.favorite ?? false),
+              totalListenMs: Value(existing?.totalListenMs ?? 0),
+            ),
+          );
+      await _db.into(_db.dbPlayHistory).insert(
+            DbPlayHistoryCompanion.insert(
+              trackKey: trackKey,
+              playedAt: now,
+              listenedMs: const Value(0),
+            ),
+          );
+      // Keep history compact (newest 500 entries)
+      final overflow = await (_db.select(_db.dbPlayHistory)
+            ..orderBy([(h) => OrderingTerm.desc(h.playedAt)])
+            ..limit(100, offset: 500))
+          .get();
+      if (overflow.isNotEmpty) {
+        await (_db.delete(_db.dbPlayHistory)
+              ..where((h) => h.id.isIn(overflow.map((e) => e.id).toList())))
+            .go();
+      }
+    });
+  }
+
+  Future<void> addListeningTime(String trackKey, int deltaMs) async {
+    if (deltaMs <= 0) return;
+    final existing = await (_db.select(_db.dbTrackStats)
+          ..where((s) => s.trackKey.equals(trackKey)))
+        .getSingleOrNull();
+    final now = DateTime.now().millisecondsSinceEpoch;
     await _db.into(_db.dbTrackStats).insertOnConflictUpdate(
           DbTrackStatsCompanion.insert(
             trackKey: trackKey,
-            playCount: Value((existing?.playCount ?? 0) + 1),
-            lastPlayedAt: Value(now),
+            playCount: Value(existing?.playCount ?? 0),
+            lastPlayedAt: Value(existing?.lastPlayedAt ?? now),
             favorite: Value(existing?.favorite ?? false),
+            totalListenMs: Value((existing?.totalListenMs ?? 0) + deltaMs),
           ),
         );
+  }
+
+  Future<List<DbPlayHistoryData>> loadPlayHistory({int limit = 100}) {
+    return (_db.select(_db.dbPlayHistory)
+          ..orderBy([(h) => OrderingTerm.desc(h.playedAt)])
+          ..limit(limit))
+        .get();
+  }
+
+  Future<void> clearListeningStats() async {
+    await _db.transaction(() async {
+      await _db.delete(_db.dbPlayHistory).go();
+      // Preserve favorites, reset play counts & listen time
+      await _db.update(_db.dbTrackStats).write(
+            const DbTrackStatsCompanion(
+              playCount: Value(0),
+              lastPlayedAt: Value(null),
+              totalListenMs: Value(0),
+            ),
+          );
+    });
   }
 }

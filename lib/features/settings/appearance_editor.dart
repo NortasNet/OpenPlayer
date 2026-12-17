@@ -16,6 +16,8 @@ import '../../widgets/cover_art.dart';
 import '../../widgets/wavy_slider.dart';
 import '../edit/edit_track_sheet.dart';
 import '../player/styles/player_styles.dart';
+import 'backup_sheet.dart';
+import 'library_filter_sheet.dart';
 
 class AppearanceEditorScreen extends ConsumerWidget {
   const AppearanceEditorScreen({super.key});
@@ -446,21 +448,98 @@ class AppearanceEditorScreen extends ConsumerWidget {
                 ),
 
                 const SizedBox(height: 18),
-                _SectionTitle('Экран блокировки (живой фон)'),
+                _SectionTitle('Виджет на рабочий стол'),
+                _WidgetPreviewCard(cfg: cfg, track: currentTrack),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: WidgetStyle.values.map((st) {
+                    final label = switch (st) {
+                      WidgetStyle.artworkCard => 'Обои трека',
+                      WidgetStyle.glassCompact => 'Стекло',
+                      WidgetStyle.minimalDark => 'Минимализм',
+                    };
+                    return ChoiceChip(
+                      label: Text(label),
+                      selected: cfg.widgetStyle == st,
+                      onSelected: (_) => update(cfg.copyWith(widgetStyle: st)),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 6),
+                _SliderRow(
+                  label: 'Непрозрачность виджета',
+                  valueLabel: '${(cfg.widgetOpacity * 100).round()}%',
+                  value: cfg.widgetOpacity,
+                  min: 0.25,
+                  max: 1.0,
+                  onChanged: (v) => update(cfg.copyWith(widgetOpacity: v)),
+                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Полноэкранный плеер поверх блокировки'),
+                  title: const Text('Кнопка «Нравится» на виджете'),
                   subtitle: const Text(
-                    'Проигрывает видео-обои, фото или анимированный фон прямо на экране блокировки',
+                    'Позволяет ставить лайк треку прямо с рабочего стола',
                   ),
-                  value: cfg.lockscreenPlayerEnabled,
+                  value: cfg.widgetShowFavorite,
                   onChanged: (v) =>
-                      update(cfg.copyWith(lockscreenPlayerEnabled: v)),
+                      update(cfg.copyWith(widgetShowFavorite: v)),
                 ),
-                if (cfg.lockscreenPlayerEnabled) ...[
-                  const SizedBox(height: 6),
-                  const _LockscreenPermissionCard(),
-                ],
+
+                const SizedBox(height: 18),
+                _SectionTitle('Жесты управления'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Свайп по обложке и названию'),
+                  subtitle: const Text(
+                    'Свайп влево/вправо по обложке или названию переключает трек',
+                  ),
+                  value: cfg.swipeCoverToSkip,
+                  onChanged: (v) => update(cfg.copyWith(swipeCoverToSkip: v)),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Встряхнуть для следующего трека'),
+                  subtitle: const Text(
+                    'Работает во время воспроизведения (Shake-to-Skip)',
+                  ),
+                  value: cfg.shakeToSkip,
+                  onChanged: (v) => update(cfg.copyWith(shakeToSkip: v)),
+                ),
+                if (cfg.shakeToSkip)
+                  _SliderRow(
+                    label: 'Чувствительность встряхивания',
+                    valueLabel: cfg.shakeSensitivity < 1.5
+                        ? 'Низкая'
+                        : cfg.shakeSensitivity > 2.5
+                            ? 'Высокая'
+                            : 'Средняя',
+                    value: cfg.shakeSensitivity,
+                    min: 1.0,
+                    max: 3.0,
+                    onChanged: (v) =>
+                        update(cfg.copyWith(shakeSensitivity: v)),
+                  ),
+
+                const SizedBox(height: 18),
+                _SectionTitle('Медиатека и данные'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => showLibraryFilterSheet(context),
+                      icon: const Icon(Icons.filter_alt_rounded, size: 18),
+                      label: const Text('Фильтр аудио и папок'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => showBackupRestoreSheet(context),
+                      icon: const Icon(Icons.backup_rounded, size: 18),
+                      label: const Text('Резервная копия'),
+                    ),
+                  ],
+                ),
 
                 const SizedBox(height: 18),
                 _SectionTitle('Интерфейс и анимации'),
@@ -771,117 +850,116 @@ class _LivePreviewBanner extends StatelessWidget {
   }
 }
 
-class _LockscreenPermissionCard extends ConsumerStatefulWidget {
-  const _LockscreenPermissionCard();
+class _WidgetPreviewCard extends StatelessWidget {
+  const _WidgetPreviewCard({required this.cfg, required this.track});
 
-  @override
-  ConsumerState<_LockscreenPermissionCard> createState() =>
-      _LockscreenPermissionCardState();
-}
-
-class _LockscreenPermissionCardState
-    extends ConsumerState<_LockscreenPermissionCard>
-    with WidgetsBindingObserver {
-  bool _hasPermission = false;
-  bool _loaded = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _check();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _check();
-    }
-  }
-
-  Future<void> _check() async {
-    final ok = await ref
-        .read(audioHandlerProvider)
-        .hasLockscreenOverlayPermission();
-    if (mounted) {
-      setState(() {
-        _hasPermission = ok;
-        _loaded = true;
-      });
-    }
-  }
+  final ThemeConfig cfg;
+  final Track? track;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final handler = ref.read(audioHandlerProvider);
+    final opacity = cfg.widgetOpacity.clamp(0.25, 1.0);
+    final isArtwork = cfg.widgetStyle == WidgetStyle.artworkCard;
+    final isMinimal = cfg.widgetStyle == WidgetStyle.minimalDark;
 
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(22),
+        gradient: isArtwork
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  cfg.seed.withValues(alpha: 0.48 * opacity),
+                  const Color(0xFF0A0F1A).withValues(alpha: opacity),
+                  cfg.accent.withValues(alpha: 0.35 * opacity),
+                ],
+              )
+            : null,
+        color: isArtwork
+            ? null
+            : (isMinimal
+                ? const Color(0xFF0B0E14).withValues(alpha: opacity)
+                : const Color(0xFF151C2B).withValues(alpha: opacity * 0.85)),
         border: Border.all(
-          color: (_hasPermission ? scheme.primary : scheme.outlineVariant)
-              .withValues(alpha: 0.45),
+          color: (isArtwork ? cfg.seed : Colors.white)
+              .withValues(alpha: isMinimal ? 0.08 : 0.22),
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Icon(
-                _hasPermission
-                    ? Icons.verified_rounded
-                    : Icons.lock_open_rounded,
-                size: 20,
-                color: _hasPermission ? scheme.primary : scheme.onSurfaceVariant,
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: LinearGradient(
+                colors: [cfg.seed, cfg.accent],
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  !_loaded
-                      ? 'Проверка разрешения...'
-                      : _hasPermission
-                          ? 'Показ поверх блокировки разрешён'
-                          : 'Чтобы живое видео открывалось даже из фона, выдайте право «Поверх других окон»',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: _hasPermission
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                        fontWeight: _hasPermission ? FontWeight.w600 : null,
-                      ),
-                ),
-              ),
-            ],
+            ),
+            child: const Icon(
+              Icons.graphic_eq_rounded,
+              color: Colors.white,
+              size: 22,
+            ),
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (!_hasPermission)
-                FilledButton.tonalIcon(
-                  onPressed: () async {
-                    await handler.requestLockscreenOverlayPermission();
-                  },
-                  icon: const Icon(Icons.layers_rounded, size: 18),
-                  label: const Text('Разрешить поверх блокировки'),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'OPENPLAYER',
+                  style: TextStyle(
+                    fontSize: 9,
+                    letterSpacing: 1.1,
+                    fontWeight: FontWeight.w800,
+                    color: cfg.seed,
+                  ),
                 ),
-              OutlinedButton.icon(
-                onPressed: handler.openLockscreenPreview,
-                icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                label: const Text('Предпросмотр'),
-              ),
-            ],
+                Text(
+                  track?.title ?? 'Название трека',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                  ),
+                ),
+                Text(
+                  track?.artist ?? 'Исполнитель',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.72),
+                    fontSize: 11.5,
+                  ),
+                ),
+              ],
+            ),
           ),
+          if (cfg.widgetShowFavorite)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Icon(
+                track?.favorite == true
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                size: 18,
+                color: track?.favorite == true
+                    ? scheme.primary
+                    : Colors.white70,
+              ),
+            ),
+          const Icon(Icons.skip_previous_rounded, color: Colors.white, size: 22),
+          const SizedBox(width: 2),
+          Icon(Icons.play_circle_filled_rounded, color: cfg.seed, size: 30),
+          const SizedBox(width: 2),
+          const Icon(Icons.skip_next_rounded, color: Colors.white, size: 22),
         ],
       ),
     );

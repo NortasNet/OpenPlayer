@@ -2020,12 +2020,25 @@ class $DbTrackStatsTable extends DbTrackStats
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _totalListenMsMeta = const VerificationMeta(
+    'totalListenMs',
+  );
+  @override
+  late final GeneratedColumn<int> totalListenMs = GeneratedColumn<int>(
+    'total_listen_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     trackKey,
     playCount,
     lastPlayedAt,
     favorite,
+    totalListenMs,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -2068,6 +2081,15 @@ class $DbTrackStatsTable extends DbTrackStats
         favorite.isAcceptableOrUnknown(data['favorite']!, _favoriteMeta),
       );
     }
+    if (data.containsKey('total_listen_ms')) {
+      context.handle(
+        _totalListenMsMeta,
+        totalListenMs.isAcceptableOrUnknown(
+          data['total_listen_ms']!,
+          _totalListenMsMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -2093,6 +2115,10 @@ class $DbTrackStatsTable extends DbTrackStats
         DriftSqlType.bool,
         data['${effectivePrefix}favorite'],
       )!,
+      totalListenMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}total_listen_ms'],
+      )!,
     );
   }
 
@@ -2107,11 +2133,13 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
   final int playCount;
   final int? lastPlayedAt;
   final bool favorite;
+  final int totalListenMs;
   const DbTrackStat({
     required this.trackKey,
     required this.playCount,
     this.lastPlayedAt,
     required this.favorite,
+    required this.totalListenMs,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -2122,6 +2150,7 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
       map['last_played_at'] = Variable<int>(lastPlayedAt);
     }
     map['favorite'] = Variable<bool>(favorite);
+    map['total_listen_ms'] = Variable<int>(totalListenMs);
     return map;
   }
 
@@ -2133,6 +2162,7 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
           ? const Value.absent()
           : Value(lastPlayedAt),
       favorite: Value(favorite),
+      totalListenMs: Value(totalListenMs),
     );
   }
 
@@ -2146,6 +2176,7 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
       playCount: serializer.fromJson<int>(json['playCount']),
       lastPlayedAt: serializer.fromJson<int?>(json['lastPlayedAt']),
       favorite: serializer.fromJson<bool>(json['favorite']),
+      totalListenMs: serializer.fromJson<int>(json['totalListenMs']),
     );
   }
   @override
@@ -2156,6 +2187,7 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
       'playCount': serializer.toJson<int>(playCount),
       'lastPlayedAt': serializer.toJson<int?>(lastPlayedAt),
       'favorite': serializer.toJson<bool>(favorite),
+      'totalListenMs': serializer.toJson<int>(totalListenMs),
     };
   }
 
@@ -2164,11 +2196,13 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
     int? playCount,
     Value<int?> lastPlayedAt = const Value.absent(),
     bool? favorite,
+    int? totalListenMs,
   }) => DbTrackStat(
     trackKey: trackKey ?? this.trackKey,
     playCount: playCount ?? this.playCount,
     lastPlayedAt: lastPlayedAt.present ? lastPlayedAt.value : this.lastPlayedAt,
     favorite: favorite ?? this.favorite,
+    totalListenMs: totalListenMs ?? this.totalListenMs,
   );
   DbTrackStat copyWithCompanion(DbTrackStatsCompanion data) {
     return DbTrackStat(
@@ -2178,6 +2212,9 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
           ? data.lastPlayedAt.value
           : this.lastPlayedAt,
       favorite: data.favorite.present ? data.favorite.value : this.favorite,
+      totalListenMs: data.totalListenMs.present
+          ? data.totalListenMs.value
+          : this.totalListenMs,
     );
   }
 
@@ -2187,13 +2224,15 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
           ..write('trackKey: $trackKey, ')
           ..write('playCount: $playCount, ')
           ..write('lastPlayedAt: $lastPlayedAt, ')
-          ..write('favorite: $favorite')
+          ..write('favorite: $favorite, ')
+          ..write('totalListenMs: $totalListenMs')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(trackKey, playCount, lastPlayedAt, favorite);
+  int get hashCode =>
+      Object.hash(trackKey, playCount, lastPlayedAt, favorite, totalListenMs);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -2201,7 +2240,8 @@ class DbTrackStat extends DataClass implements Insertable<DbTrackStat> {
           other.trackKey == this.trackKey &&
           other.playCount == this.playCount &&
           other.lastPlayedAt == this.lastPlayedAt &&
-          other.favorite == this.favorite);
+          other.favorite == this.favorite &&
+          other.totalListenMs == this.totalListenMs);
 }
 
 class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
@@ -2209,12 +2249,14 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
   final Value<int> playCount;
   final Value<int?> lastPlayedAt;
   final Value<bool> favorite;
+  final Value<int> totalListenMs;
   final Value<int> rowid;
   const DbTrackStatsCompanion({
     this.trackKey = const Value.absent(),
     this.playCount = const Value.absent(),
     this.lastPlayedAt = const Value.absent(),
     this.favorite = const Value.absent(),
+    this.totalListenMs = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   DbTrackStatsCompanion.insert({
@@ -2222,6 +2264,7 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
     this.playCount = const Value.absent(),
     this.lastPlayedAt = const Value.absent(),
     this.favorite = const Value.absent(),
+    this.totalListenMs = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : trackKey = Value(trackKey);
   static Insertable<DbTrackStat> custom({
@@ -2229,6 +2272,7 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
     Expression<int>? playCount,
     Expression<int>? lastPlayedAt,
     Expression<bool>? favorite,
+    Expression<int>? totalListenMs,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -2236,6 +2280,7 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
       if (playCount != null) 'play_count': playCount,
       if (lastPlayedAt != null) 'last_played_at': lastPlayedAt,
       if (favorite != null) 'favorite': favorite,
+      if (totalListenMs != null) 'total_listen_ms': totalListenMs,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -2245,6 +2290,7 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
     Value<int>? playCount,
     Value<int?>? lastPlayedAt,
     Value<bool>? favorite,
+    Value<int>? totalListenMs,
     Value<int>? rowid,
   }) {
     return DbTrackStatsCompanion(
@@ -2252,6 +2298,7 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
       playCount: playCount ?? this.playCount,
       lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
       favorite: favorite ?? this.favorite,
+      totalListenMs: totalListenMs ?? this.totalListenMs,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -2271,6 +2318,9 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
     if (favorite.present) {
       map['favorite'] = Variable<bool>(favorite.value);
     }
+    if (totalListenMs.present) {
+      map['total_listen_ms'] = Variable<int>(totalListenMs.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -2284,7 +2334,309 @@ class DbTrackStatsCompanion extends UpdateCompanion<DbTrackStat> {
           ..write('playCount: $playCount, ')
           ..write('lastPlayedAt: $lastPlayedAt, ')
           ..write('favorite: $favorite, ')
+          ..write('totalListenMs: $totalListenMs, ')
           ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $DbPlayHistoryTable extends DbPlayHistory
+    with TableInfo<$DbPlayHistoryTable, DbPlayHistoryData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $DbPlayHistoryTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _trackKeyMeta = const VerificationMeta(
+    'trackKey',
+  );
+  @override
+  late final GeneratedColumn<String> trackKey = GeneratedColumn<String>(
+    'track_key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _playedAtMeta = const VerificationMeta(
+    'playedAt',
+  );
+  @override
+  late final GeneratedColumn<int> playedAt = GeneratedColumn<int>(
+    'played_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _listenedMsMeta = const VerificationMeta(
+    'listenedMs',
+  );
+  @override
+  late final GeneratedColumn<int> listenedMs = GeneratedColumn<int>(
+    'listened_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, trackKey, playedAt, listenedMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'db_play_history';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<DbPlayHistoryData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('track_key')) {
+      context.handle(
+        _trackKeyMeta,
+        trackKey.isAcceptableOrUnknown(data['track_key']!, _trackKeyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_trackKeyMeta);
+    }
+    if (data.containsKey('played_at')) {
+      context.handle(
+        _playedAtMeta,
+        playedAt.isAcceptableOrUnknown(data['played_at']!, _playedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_playedAtMeta);
+    }
+    if (data.containsKey('listened_ms')) {
+      context.handle(
+        _listenedMsMeta,
+        listenedMs.isAcceptableOrUnknown(data['listened_ms']!, _listenedMsMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  DbPlayHistoryData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return DbPlayHistoryData(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      trackKey: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}track_key'],
+      )!,
+      playedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}played_at'],
+      )!,
+      listenedMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}listened_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $DbPlayHistoryTable createAlias(String alias) {
+    return $DbPlayHistoryTable(attachedDatabase, alias);
+  }
+}
+
+class DbPlayHistoryData extends DataClass
+    implements Insertable<DbPlayHistoryData> {
+  final int id;
+  final String trackKey;
+  final int playedAt;
+  final int listenedMs;
+  const DbPlayHistoryData({
+    required this.id,
+    required this.trackKey,
+    required this.playedAt,
+    required this.listenedMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['track_key'] = Variable<String>(trackKey);
+    map['played_at'] = Variable<int>(playedAt);
+    map['listened_ms'] = Variable<int>(listenedMs);
+    return map;
+  }
+
+  DbPlayHistoryCompanion toCompanion(bool nullToAbsent) {
+    return DbPlayHistoryCompanion(
+      id: Value(id),
+      trackKey: Value(trackKey),
+      playedAt: Value(playedAt),
+      listenedMs: Value(listenedMs),
+    );
+  }
+
+  factory DbPlayHistoryData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return DbPlayHistoryData(
+      id: serializer.fromJson<int>(json['id']),
+      trackKey: serializer.fromJson<String>(json['trackKey']),
+      playedAt: serializer.fromJson<int>(json['playedAt']),
+      listenedMs: serializer.fromJson<int>(json['listenedMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'trackKey': serializer.toJson<String>(trackKey),
+      'playedAt': serializer.toJson<int>(playedAt),
+      'listenedMs': serializer.toJson<int>(listenedMs),
+    };
+  }
+
+  DbPlayHistoryData copyWith({
+    int? id,
+    String? trackKey,
+    int? playedAt,
+    int? listenedMs,
+  }) => DbPlayHistoryData(
+    id: id ?? this.id,
+    trackKey: trackKey ?? this.trackKey,
+    playedAt: playedAt ?? this.playedAt,
+    listenedMs: listenedMs ?? this.listenedMs,
+  );
+  DbPlayHistoryData copyWithCompanion(DbPlayHistoryCompanion data) {
+    return DbPlayHistoryData(
+      id: data.id.present ? data.id.value : this.id,
+      trackKey: data.trackKey.present ? data.trackKey.value : this.trackKey,
+      playedAt: data.playedAt.present ? data.playedAt.value : this.playedAt,
+      listenedMs: data.listenedMs.present
+          ? data.listenedMs.value
+          : this.listenedMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('DbPlayHistoryData(')
+          ..write('id: $id, ')
+          ..write('trackKey: $trackKey, ')
+          ..write('playedAt: $playedAt, ')
+          ..write('listenedMs: $listenedMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, trackKey, playedAt, listenedMs);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is DbPlayHistoryData &&
+          other.id == this.id &&
+          other.trackKey == this.trackKey &&
+          other.playedAt == this.playedAt &&
+          other.listenedMs == this.listenedMs);
+}
+
+class DbPlayHistoryCompanion extends UpdateCompanion<DbPlayHistoryData> {
+  final Value<int> id;
+  final Value<String> trackKey;
+  final Value<int> playedAt;
+  final Value<int> listenedMs;
+  const DbPlayHistoryCompanion({
+    this.id = const Value.absent(),
+    this.trackKey = const Value.absent(),
+    this.playedAt = const Value.absent(),
+    this.listenedMs = const Value.absent(),
+  });
+  DbPlayHistoryCompanion.insert({
+    this.id = const Value.absent(),
+    required String trackKey,
+    required int playedAt,
+    this.listenedMs = const Value.absent(),
+  }) : trackKey = Value(trackKey),
+       playedAt = Value(playedAt);
+  static Insertable<DbPlayHistoryData> custom({
+    Expression<int>? id,
+    Expression<String>? trackKey,
+    Expression<int>? playedAt,
+    Expression<int>? listenedMs,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (trackKey != null) 'track_key': trackKey,
+      if (playedAt != null) 'played_at': playedAt,
+      if (listenedMs != null) 'listened_ms': listenedMs,
+    });
+  }
+
+  DbPlayHistoryCompanion copyWith({
+    Value<int>? id,
+    Value<String>? trackKey,
+    Value<int>? playedAt,
+    Value<int>? listenedMs,
+  }) {
+    return DbPlayHistoryCompanion(
+      id: id ?? this.id,
+      trackKey: trackKey ?? this.trackKey,
+      playedAt: playedAt ?? this.playedAt,
+      listenedMs: listenedMs ?? this.listenedMs,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (trackKey.present) {
+      map['track_key'] = Variable<String>(trackKey.value);
+    }
+    if (playedAt.present) {
+      map['played_at'] = Variable<int>(playedAt.value);
+    }
+    if (listenedMs.present) {
+      map['listened_ms'] = Variable<int>(listenedMs.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('DbPlayHistoryCompanion(')
+          ..write('id: $id, ')
+          ..write('trackKey: $trackKey, ')
+          ..write('playedAt: $playedAt, ')
+          ..write('listenedMs: $listenedMs')
           ..write(')'))
         .toString();
   }
@@ -3116,6 +3468,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $DbPlaylistEntriesTable dbPlaylistEntries =
       $DbPlaylistEntriesTable(this);
   late final $DbTrackStatsTable dbTrackStats = $DbTrackStatsTable(this);
+  late final $DbPlayHistoryTable dbPlayHistory = $DbPlayHistoryTable(this);
   late final $DbThemePresetsTable dbThemePresets = $DbThemePresetsTable(this);
   late final $DbEqPresetsTable dbEqPresets = $DbEqPresetsTable(this);
   @override
@@ -3128,6 +3481,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     dbPlaylists,
     dbPlaylistEntries,
     dbTrackStats,
+    dbPlayHistory,
     dbThemePresets,
     dbEqPresets,
   ];
@@ -4187,6 +4541,7 @@ typedef $$DbTrackStatsTableCreateCompanionBuilder =
       Value<int> playCount,
       Value<int?> lastPlayedAt,
       Value<bool> favorite,
+      Value<int> totalListenMs,
       Value<int> rowid,
     });
 typedef $$DbTrackStatsTableUpdateCompanionBuilder =
@@ -4195,6 +4550,7 @@ typedef $$DbTrackStatsTableUpdateCompanionBuilder =
       Value<int> playCount,
       Value<int?> lastPlayedAt,
       Value<bool> favorite,
+      Value<int> totalListenMs,
       Value<int> rowid,
     });
 
@@ -4224,6 +4580,11 @@ class $$DbTrackStatsTableFilterComposer
 
   ColumnFilters<bool> get favorite => $composableBuilder(
     column: $table.favorite,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get totalListenMs => $composableBuilder(
+    column: $table.totalListenMs,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -4256,6 +4617,11 @@ class $$DbTrackStatsTableOrderingComposer
     column: $table.favorite,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get totalListenMs => $composableBuilder(
+    column: $table.totalListenMs,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$DbTrackStatsTableAnnotationComposer
@@ -4280,6 +4646,11 @@ class $$DbTrackStatsTableAnnotationComposer
 
   GeneratedColumn<bool> get favorite =>
       $composableBuilder(column: $table.favorite, builder: (column) => column);
+
+  GeneratedColumn<int> get totalListenMs => $composableBuilder(
+    column: $table.totalListenMs,
+    builder: (column) => column,
+  );
 }
 
 class $$DbTrackStatsTableTableManager
@@ -4317,12 +4688,14 @@ class $$DbTrackStatsTableTableManager
                 Value<int> playCount = const Value.absent(),
                 Value<int?> lastPlayedAt = const Value.absent(),
                 Value<bool> favorite = const Value.absent(),
+                Value<int> totalListenMs = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => DbTrackStatsCompanion(
                 trackKey: trackKey,
                 playCount: playCount,
                 lastPlayedAt: lastPlayedAt,
                 favorite: favorite,
+                totalListenMs: totalListenMs,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -4331,12 +4704,14 @@ class $$DbTrackStatsTableTableManager
                 Value<int> playCount = const Value.absent(),
                 Value<int?> lastPlayedAt = const Value.absent(),
                 Value<bool> favorite = const Value.absent(),
+                Value<int> totalListenMs = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => DbTrackStatsCompanion.insert(
                 trackKey: trackKey,
                 playCount: playCount,
                 lastPlayedAt: lastPlayedAt,
                 favorite: favorite,
+                totalListenMs: totalListenMs,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -4371,6 +4746,196 @@ typedef $$DbTrackStatsTableProcessedTableManager =
         BaseReferences<_$AppDatabase, $DbTrackStatsTable, DbTrackStat>,
       ),
       DbTrackStat,
+      PrefetchHooks Function()
+    >;
+typedef $$DbPlayHistoryTableCreateCompanionBuilder =
+    DbPlayHistoryCompanion Function({
+      Value<int> id,
+      required String trackKey,
+      required int playedAt,
+      Value<int> listenedMs,
+    });
+typedef $$DbPlayHistoryTableUpdateCompanionBuilder =
+    DbPlayHistoryCompanion Function({
+      Value<int> id,
+      Value<String> trackKey,
+      Value<int> playedAt,
+      Value<int> listenedMs,
+    });
+
+class $$DbPlayHistoryTableFilterComposer
+    extends Composer<_$AppDatabase, $DbPlayHistoryTable> {
+  $$DbPlayHistoryTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get trackKey => $composableBuilder(
+    column: $table.trackKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get playedAt => $composableBuilder(
+    column: $table.playedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get listenedMs => $composableBuilder(
+    column: $table.listenedMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$DbPlayHistoryTableOrderingComposer
+    extends Composer<_$AppDatabase, $DbPlayHistoryTable> {
+  $$DbPlayHistoryTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get trackKey => $composableBuilder(
+    column: $table.trackKey,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get playedAt => $composableBuilder(
+    column: $table.playedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get listenedMs => $composableBuilder(
+    column: $table.listenedMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$DbPlayHistoryTableAnnotationComposer
+    extends Composer<_$AppDatabase, $DbPlayHistoryTable> {
+  $$DbPlayHistoryTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get trackKey =>
+      $composableBuilder(column: $table.trackKey, builder: (column) => column);
+
+  GeneratedColumn<int> get playedAt =>
+      $composableBuilder(column: $table.playedAt, builder: (column) => column);
+
+  GeneratedColumn<int> get listenedMs => $composableBuilder(
+    column: $table.listenedMs,
+    builder: (column) => column,
+  );
+}
+
+class $$DbPlayHistoryTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $DbPlayHistoryTable,
+          DbPlayHistoryData,
+          $$DbPlayHistoryTableFilterComposer,
+          $$DbPlayHistoryTableOrderingComposer,
+          $$DbPlayHistoryTableAnnotationComposer,
+          $$DbPlayHistoryTableCreateCompanionBuilder,
+          $$DbPlayHistoryTableUpdateCompanionBuilder,
+          (
+            DbPlayHistoryData,
+            BaseReferences<
+              _$AppDatabase,
+              $DbPlayHistoryTable,
+              DbPlayHistoryData
+            >,
+          ),
+          DbPlayHistoryData,
+          PrefetchHooks Function()
+        > {
+  $$DbPlayHistoryTableTableManager(_$AppDatabase db, $DbPlayHistoryTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$DbPlayHistoryTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$DbPlayHistoryTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$DbPlayHistoryTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> trackKey = const Value.absent(),
+                Value<int> playedAt = const Value.absent(),
+                Value<int> listenedMs = const Value.absent(),
+              }) => DbPlayHistoryCompanion(
+                id: id,
+                trackKey: trackKey,
+                playedAt: playedAt,
+                listenedMs: listenedMs,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String trackKey,
+                required int playedAt,
+                Value<int> listenedMs = const Value.absent(),
+              }) => DbPlayHistoryCompanion.insert(
+                id: id,
+                trackKey: trackKey,
+                playedAt: playedAt,
+                listenedMs: listenedMs,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$DbPlayHistoryTable, DbPlayHistoryData>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $DbPlayHistoryTable,
+                    DbPlayHistoryData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$DbPlayHistoryTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $DbPlayHistoryTable,
+      DbPlayHistoryData,
+      $$DbPlayHistoryTableFilterComposer,
+      $$DbPlayHistoryTableOrderingComposer,
+      $$DbPlayHistoryTableAnnotationComposer,
+      $$DbPlayHistoryTableCreateCompanionBuilder,
+      $$DbPlayHistoryTableUpdateCompanionBuilder,
+      (
+        DbPlayHistoryData,
+        BaseReferences<_$AppDatabase, $DbPlayHistoryTable, DbPlayHistoryData>,
+      ),
+      DbPlayHistoryData,
       PrefetchHooks Function()
     >;
 typedef $$DbThemePresetsTableCreateCompanionBuilder =
@@ -4847,6 +5412,8 @@ class $AppDatabaseManager {
       $$DbPlaylistEntriesTableTableManager(_db, _db.dbPlaylistEntries);
   $$DbTrackStatsTableTableManager get dbTrackStats =>
       $$DbTrackStatsTableTableManager(_db, _db.dbTrackStats);
+  $$DbPlayHistoryTableTableManager get dbPlayHistory =>
+      $$DbPlayHistoryTableTableManager(_db, _db.dbPlayHistory);
   $$DbThemePresetsTableTableManager get dbThemePresets =>
       $$DbThemePresetsTableTableManager(_db, _db.dbThemePresets);
   $$DbEqPresetsTableTableManager get dbEqPresets =>

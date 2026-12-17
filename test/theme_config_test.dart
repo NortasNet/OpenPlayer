@@ -31,7 +31,12 @@ void main() {
         playerNote: 'Night Drive',
         hideCoverWhenWallpaper: false,
         noCoverStyle: NoCoverStyle.solid,
-        lockscreenPlayerEnabled: false,
+        widgetStyle: WidgetStyle.glassCompact,
+        widgetOpacity: 0.65,
+        widgetShowFavorite: false,
+        swipeCoverToSkip: false,
+        shakeToSkip: true,
+        shakeSensitivity: 2.6,
       );
 
       final jsonStr = original.toJsonString();

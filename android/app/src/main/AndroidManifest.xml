@@ -8,7 +8,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.INTERNET"/>
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
 
     <application
         android:label="OpenPlayer"
@@ -33,17 +32,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".LockscreenPlayerActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleInstance"
-            android:showWhenLocked="true"
-            android:showOnLockScreen="true"
-            android:taskAffinity=""
-            android:theme="@style/LockscreenPlayerTheme"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode" />
-
         <service
             android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
@@ -67,13 +55,26 @@
         <receiver
             android:name=".NowPlayingWidget"
             android:exported="true"
-            android:label="OpenPlayer">
+            android:label="OpenPlayer (Компактный)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.openplayer.app.ACTION_WIDGET_TOGGLE_FAV" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".NowPlayingLargeWidget"
+            android:exported="true"
+            android:label="OpenPlayer (Большой)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/widget_info" />
+                android:resource="@xml/widget_info_large" />
         </receiver>
 
         <meta-data

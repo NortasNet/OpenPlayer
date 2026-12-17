@@ -172,11 +172,14 @@ class ThemeController extends Notifier<ThemeState> {
     try {
       await ref.read(audioHandlerProvider).syncThemeBackdrop(
             globalBgPath: cfg.customBgImagePath,
-            globalBgFit: cfg.bgFit.name,
             useGlobalCustomBg: cfg.bg == BackgroundStyle.customImage,
-            lockscreenPlayerEnabled: cfg.lockscreenPlayerEnabled,
             seedArgb: cfg.seed.toARGB32(),
             accentArgb: cfg.accent.toARGB32(),
+            widgetStyle: cfg.widgetStyle.name,
+            widgetOpacity: cfg.widgetOpacity,
+            widgetShowFavorite: cfg.widgetShowFavorite,
+            shakeToSkip: cfg.shakeToSkip,
+            shakeSensitivity: cfg.shakeSensitivity,
           );
     } catch (_) {}
   }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -237,6 +238,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                         }
                         handler.seek(next);
                       },
+                      onSkipNext: () {
+                        HapticFeedback.selectionClick();
+                        handler.skipToNext();
+                      },
+                      onSkipPrev: () {
+                        HapticFeedback.selectionClick();
+                        handler.skipToPrevious();
+                      },
                     ),
 
                     // Page 2: Inline Lyrics (like reference screenshot)
@@ -272,8 +281,22 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (isSongTab) ...[
-                      // Track title, artist & Favorite button
-                      Padding(
+                      // Track title, artist & Favorite button (also supports horizontal swipe-to-skip)
+                      GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragEnd: cfg.swipeCoverToSkip
+                            ? (details) {
+                                final vx = details.primaryVelocity ?? 0;
+                                if (vx < -280) {
+                                  HapticFeedback.selectionClick();
+                                  handler.skipToNext();
+                                } else if (vx > 280) {
+                                  HapticFeedback.selectionClick();
+                                  handler.skipToPrevious();
+                                }
+                              }
+                            : null,
+                        child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 22),
                         child: Row(
                           children: [
@@ -348,6 +371,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             ),
                           ],
                         ),
+                      ),
                       ),
                       const SizedBox(height: 6),
                     ],
@@ -479,7 +503,11 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               icon: sleepTimer.active
                                   ? Icons.bedtime_rounded
                                   : Icons.bedtime_outlined,
-                              label: 'Таймер',
+                              label: sleepTimer.active
+                                  ? (sleepTimer.untilEndOfTrack
+                                      ? '1 трек'
+                                      : '${sleepTimer.remaining.inMinutes}:${(sleepTimer.remaining.inSeconds % 60).toString().padLeft(2, '0')}')
+                                  : 'Таймер',
                               active: sleepTimer.active,
                               onTap: () => showSleepTimerSheet(context, ref),
                             ),
@@ -662,6 +690,8 @@ class _SongCanvasView extends StatefulWidget {
     required this.onCloseNote,
     required this.onEditNote,
     required this.onSeekDelta,
+    required this.onSkipNext,
+    required this.onSkipPrev,
   });
 
   final Track track;
@@ -672,6 +702,8 @@ class _SongCanvasView extends StatefulWidget {
   final VoidCallback onCloseNote;
   final VoidCallback onEditNote;
   final ValueChanged<Duration> onSeekDelta;
+  final VoidCallback onSkipNext;
+  final VoidCallback onSkipPrev;
 
   @override
   State<_SongCanvasView> createState() => _SongCanvasViewState();
@@ -682,6 +714,7 @@ class _SongCanvasViewState extends State<_SongCanvasView> {
   String? _seekBadgeText;
   bool _seekBadgeForward = true;
   Timer? _badgeTimer;
+  double _coverDragX = 0.0;
 
   @override
   void dispose() {
@@ -762,6 +795,36 @@ class _SongCanvasViewState extends State<_SongCanvasView> {
                         padding: const EdgeInsets.all(24),
                         child: VisualizerView(
                           style: VisualizerStyle.circle,
+                          child: coverWidget,
+                        ),
+                      );
+                    }
+
+                    if (cfg.swipeCoverToSkip) {
+                      coverWidget = GestureDetector(
+                        onHorizontalDragUpdate: (details) {
+                          setState(() {
+                            _coverDragX =
+                                (_coverDragX + details.delta.dx).clamp(-68.0, 68.0);
+                          });
+                        },
+                        onHorizontalDragCancel: () {
+                          if (_coverDragX != 0) {
+                            setState(() => _coverDragX = 0);
+                          }
+                        },
+                        onHorizontalDragEnd: (details) {
+                          final vx = details.primaryVelocity ?? 0;
+                          final dx = _coverDragX;
+                          setState(() => _coverDragX = 0);
+                          if (dx < -48 || vx < -320) {
+                            widget.onSkipNext();
+                          } else if (dx > 48 || vx > 320) {
+                            widget.onSkipPrev();
+                          }
+                        },
+                        child: Transform.translate(
+                          offset: Offset(_coverDragX, 0),
                           child: coverWidget,
                         ),
                       );

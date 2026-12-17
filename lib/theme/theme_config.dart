@@ -25,6 +25,8 @@ enum VisualizerStyle { bars, wave, circle }
 
 enum NoCoverStyle { wallpaperOrGradient, gradient, solid, icon }
 
+enum WidgetStyle { artworkCard, glassCompact, minimalDark }
+
 @immutable
 class ThemeConfig {
   const ThemeConfig({
@@ -53,7 +55,12 @@ class ThemeConfig {
     this.playerNote = '',
     this.hideCoverWhenWallpaper = true,
     this.noCoverStyle = NoCoverStyle.wallpaperOrGradient,
-    this.lockscreenPlayerEnabled = true,
+    this.widgetStyle = WidgetStyle.artworkCard,
+    this.widgetOpacity = 0.84,
+    this.widgetShowFavorite = true,
+    this.swipeCoverToSkip = true,
+    this.shakeToSkip = false,
+    this.shakeSensitivity = 2.0,
   });
 
   static const List<String> availableFonts = [
@@ -90,7 +97,12 @@ class ThemeConfig {
   final String playerNote;
   final bool hideCoverWhenWallpaper;
   final NoCoverStyle noCoverStyle;
-  final bool lockscreenPlayerEnabled;
+  final WidgetStyle widgetStyle;
+  final double widgetOpacity;
+  final bool widgetShowFavorite;
+  final bool swipeCoverToSkip;
+  final bool shakeToSkip;
+  final double shakeSensitivity;
 
   BoxFit get boxFit => toBoxFit(bgFit);
 
@@ -157,7 +169,12 @@ class ThemeConfig {
     String? playerNote,
     bool? hideCoverWhenWallpaper,
     NoCoverStyle? noCoverStyle,
-    bool? lockscreenPlayerEnabled,
+    WidgetStyle? widgetStyle,
+    double? widgetOpacity,
+    bool? widgetShowFavorite,
+    bool? swipeCoverToSkip,
+    bool? shakeToSkip,
+    double? shakeSensitivity,
   }) {
     return ThemeConfig(
       mode: mode ?? this.mode,
@@ -188,8 +205,12 @@ class ThemeConfig {
       hideCoverWhenWallpaper:
           hideCoverWhenWallpaper ?? this.hideCoverWhenWallpaper,
       noCoverStyle: noCoverStyle ?? this.noCoverStyle,
-      lockscreenPlayerEnabled:
-          lockscreenPlayerEnabled ?? this.lockscreenPlayerEnabled,
+      widgetStyle: widgetStyle ?? this.widgetStyle,
+      widgetOpacity: widgetOpacity ?? this.widgetOpacity,
+      widgetShowFavorite: widgetShowFavorite ?? this.widgetShowFavorite,
+      swipeCoverToSkip: swipeCoverToSkip ?? this.swipeCoverToSkip,
+      shakeToSkip: shakeToSkip ?? this.shakeToSkip,
+      shakeSensitivity: shakeSensitivity ?? this.shakeSensitivity,
     );
   }
 
@@ -221,7 +242,12 @@ class ThemeConfig {
       'playerNote': playerNote,
       'hideCoverWhenWallpaper': hideCoverWhenWallpaper,
       'noCoverStyle': noCoverStyle.name,
-      'lockscreenPlayerEnabled': lockscreenPlayerEnabled,
+      'widgetStyle': widgetStyle.name,
+      'widgetOpacity': widgetOpacity,
+      'widgetShowFavorite': widgetShowFavorite,
+      'swipeCoverToSkip': swipeCoverToSkip,
+      'shakeToSkip': shakeToSkip,
+      'shakeSensitivity': shakeSensitivity,
     };
   }
 
@@ -301,9 +327,23 @@ class ThemeConfig {
         map['noCoverStyle'],
         def.noCoverStyle,
       ),
-      lockscreenPlayerEnabled: map['lockscreenPlayerEnabled'] is bool
-          ? map['lockscreenPlayerEnabled'] as bool
-          : def.lockscreenPlayerEnabled,
+      widgetStyle: enumVal(
+        WidgetStyle.values,
+        map['widgetStyle'],
+        def.widgetStyle,
+      ),
+      widgetOpacity: doubleVal(map['widgetOpacity'], def.widgetOpacity, 0.25, 1.0),
+      widgetShowFavorite: map['widgetShowFavorite'] is bool
+          ? map['widgetShowFavorite'] as bool
+          : def.widgetShowFavorite,
+      swipeCoverToSkip: map['swipeCoverToSkip'] is bool
+          ? map['swipeCoverToSkip'] as bool
+          : def.swipeCoverToSkip,
+      shakeToSkip: map['shakeToSkip'] is bool
+          ? map['shakeToSkip'] as bool
+          : def.shakeToSkip,
+      shakeSensitivity:
+          doubleVal(map['shakeSensitivity'], def.shakeSensitivity, 1.0, 3.0),
     );
   }
 
@@ -350,7 +390,12 @@ class ThemeConfig {
           playerNote == other.playerNote &&
           hideCoverWhenWallpaper == other.hideCoverWhenWallpaper &&
           noCoverStyle == other.noCoverStyle &&
-          lockscreenPlayerEnabled == other.lockscreenPlayerEnabled;
+          widgetStyle == other.widgetStyle &&
+          widgetOpacity == other.widgetOpacity &&
+          widgetShowFavorite == other.widgetShowFavorite &&
+          swipeCoverToSkip == other.swipeCoverToSkip &&
+          shakeToSkip == other.shakeToSkip &&
+          shakeSensitivity == other.shakeSensitivity;
 
   @override
   int get hashCode => Object.hashAll([
@@ -379,6 +424,11 @@ class ThemeConfig {
         playerNote,
         hideCoverWhenWallpaper,
         noCoverStyle,
-        lockscreenPlayerEnabled,
+        widgetStyle,
+        widgetOpacity,
+        widgetShowFavorite,
+        swipeCoverToSkip,
+        shakeToSkip,
+        shakeSensitivity,
       ]);
 }

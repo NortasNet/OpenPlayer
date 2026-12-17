@@ -34,6 +34,7 @@ class Track {
     this.playCount = 0,
     this.lastPlayedAt,
     this.favorite = false,
+    this.totalListenMs = 0,
   });
 
   final String key;
@@ -61,6 +62,7 @@ class Track {
   final int playCount;
   final int? lastPlayedAt;
   final bool favorite;
+  final int totalListenMs;
 
   String get title =>
       (overrideTitle != null && overrideTitle!.trim().isNotEmpty)
@@ -129,6 +131,7 @@ class Track {
     int? playCount,
     int? lastPlayedAt,
     bool? favorite,
+    int? totalListenMs,
   }) {
     return Track(
       key: key,
@@ -155,6 +158,7 @@ class Track {
       playCount: playCount ?? this.playCount,
       lastPlayedAt: lastPlayedAt ?? this.lastPlayedAt,
       favorite: favorite ?? this.favorite,
+      totalListenMs: totalListenMs ?? this.totalListenMs,
     );
   }
 }

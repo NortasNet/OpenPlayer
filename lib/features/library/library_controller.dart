@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,30 +11,58 @@ enum TrackSortOrder { title, dateAdded, duration, playCount }
 
 class LibraryState {
   const LibraryState({
-    this.tracks = const [],
+    this.allTracks = const [],
     this.loading = false,
     this.permissionGranted = false,
     this.permissionPermanentlyDenied = false,
     this.searchQuery = '',
     this.sortOrder = TrackSortOrder.title,
     this.sortAscending = true,
+    this.minDurationSec = 10,
+    this.blacklistedFolders = const <String>{},
     this.error,
   });
 
-  final List<Track> tracks;
+  /// All merged tracks present in local DB before duration/folder filters.
+  final List<Track> allTracks;
   final bool loading;
   final bool permissionGranted;
   final bool permissionPermanentlyDenied;
   final String searchQuery;
   final TrackSortOrder sortOrder;
   final bool sortAscending;
+  final int minDurationSec;
+  final Set<String> blacklistedFolders;
   final String? error;
 
+  /// Visible tracks after applying min-duration filter and folder blacklist.
+  List<Track> get tracks {
+    final minMs = minDurationSec * 1000;
+    if (minMs <= 0 && blacklistedFolders.isEmpty) return allTracks;
+    return allTracks.where((t) {
+      if (minMs > 0 && t.durationMs < minMs) return false;
+      if (blacklistedFolders.contains(t.folder)) return false;
+      return true;
+    }).toList();
+  }
+
+  int get hiddenByDurationCount {
+    final minMs = minDurationSec * 1000;
+    if (minMs <= 0) return 0;
+    return allTracks.where((t) => t.durationMs < minMs).length;
+  }
+
+  int get hiddenByFolderCount {
+    if (blacklistedFolders.isEmpty) return 0;
+    return allTracks.where((t) => blacklistedFolders.contains(t.folder)).length;
+  }
+
   List<Track> get filteredTracks {
+    final visible = tracks;
     final q = searchQuery.trim().toLowerCase();
     final list = q.isEmpty
-        ? List<Track>.from(tracks)
-        : tracks
+        ? List<Track>.from(visible)
+        : visible
             .where(
               (t) =>
                   t.title.toLowerCase().contains(q) ||
@@ -61,18 +90,20 @@ class LibraryState {
   }
 
   LibraryState copyWith({
-    List<Track>? tracks,
+    List<Track>? allTracks,
     bool? loading,
     bool? permissionGranted,
     bool? permissionPermanentlyDenied,
     String? searchQuery,
     TrackSortOrder? sortOrder,
     bool? sortAscending,
+    int? minDurationSec,
+    Set<String>? blacklistedFolders,
     String? error,
     bool clearError = false,
   }) {
     return LibraryState(
-      tracks: tracks ?? this.tracks,
+      allTracks: allTracks ?? this.allTracks,
       loading: loading ?? this.loading,
       permissionGranted: permissionGranted ?? this.permissionGranted,
       permissionPermanentlyDenied:
@@ -80,6 +111,8 @@ class LibraryState {
       searchQuery: searchQuery ?? this.searchQuery,
       sortOrder: sortOrder ?? this.sortOrder,
       sortAscending: sortAscending ?? this.sortAscending,
+      minDurationSec: minDurationSec ?? this.minDurationSec,
+      blacklistedFolders: blacklistedFolders ?? this.blacklistedFolders,
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -91,30 +124,99 @@ final libraryControllerProvider =
 class LibraryController extends Notifier<LibraryState> {
   static const _prefSortOrder = 'library_sort_order';
   static const _prefSortAsc = 'library_sort_asc';
+  static const _prefMinDurationSec = 'library_min_duration_sec';
+  static const _prefBlacklistedFolders = 'library_blacklisted_folders';
+  static const _widgetCmdChannel = MethodChannel('openplayer/widget_cmd');
 
   StreamSubscription<Track?>? _trackSub;
+  StreamSubscription<bool>? _playingSub;
+  Timer? _listenTicker;
   String? _lastRecordedKey;
+  String? _accumulatingKey;
+  int _accumulatedMs = 0;
 
   @override
   LibraryState build() {
     ref.onDispose(() {
       _trackSub?.cancel();
+      _playingSub?.cancel();
+      _listenTicker?.cancel();
+      unawaited(_flushListeningTime());
     });
     Future.microtask(initAndScan);
     _listenPlayHistory();
+    _bindWidgetCommands();
     return const LibraryState(loading: true);
+  }
+
+  void _bindWidgetCommands() {
+    if (!Platform.isAndroid) return;
+    _widgetCmdChannel.setMethodCallHandler((call) async {
+      if (call.method == 'toggleFavorite') {
+        final cur = ref.read(audioHandlerProvider).currentTrack;
+        if (cur != null) {
+          await toggleFavorite(cur.key);
+        }
+        return true;
+      }
+      return null;
+    });
   }
 
   void _listenPlayHistory() {
     final handler = ref.read(audioHandlerProvider);
     _trackSub?.cancel();
+    _playingSub?.cancel();
+    _listenTicker?.cancel();
+
     _trackSub = handler.currentTrackStream.listen((track) async {
+      if (_accumulatingKey != null && _accumulatingKey != track?.key) {
+        await _flushListeningTime();
+      }
       if (track == null || !handler.isPlaying) return;
       if (_lastRecordedKey == track.key) return;
       _lastRecordedKey = track.key;
       await ref.read(libraryRepositoryProvider).recordPlay(track.key);
       await reloadFromDb();
     });
+
+    _playingSub = handler.playingStream.listen((playing) async {
+      if (playing) {
+        final cur = handler.currentTrack;
+        if (cur != null && _lastRecordedKey != cur.key) {
+          _lastRecordedKey = cur.key;
+          await ref.read(libraryRepositoryProvider).recordPlay(cur.key);
+          await reloadFromDb();
+        }
+      } else {
+        await _flushListeningTime();
+      }
+    });
+
+    _listenTicker = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (!handler.isPlaying) return;
+      final cur = handler.currentTrack;
+      if (cur == null) return;
+      if (_accumulatingKey != null && _accumulatingKey != cur.key) {
+        await _flushListeningTime();
+      }
+      _accumulatingKey = cur.key;
+      _accumulatedMs += 5000;
+      if (_accumulatedMs >= 15000) {
+        await _flushListeningTime();
+      }
+    });
+  }
+
+  Future<void> _flushListeningTime() async {
+    final key = _accumulatingKey;
+    final ms = _accumulatedMs;
+    _accumulatedMs = 0;
+    if (key == null || ms <= 0) return;
+    try {
+      await ref.read(libraryRepositoryProvider).addListeningTime(key, ms);
+      await reloadFromDb();
+    } catch (_) {}
   }
 
   Future<bool> _hasAudioPermission() async {
@@ -125,19 +227,24 @@ class LibraryController extends Notifier<LibraryState> {
     return storageStatus.isGranted;
   }
 
-  Future<void> _loadSavedSortPrefs() async {
+  Future<void> _loadSavedPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final orderIdx = prefs.getInt(_prefSortOrder);
       final asc = prefs.getBool(_prefSortAsc);
-      if (orderIdx != null &&
-          orderIdx >= 0 &&
-          orderIdx < TrackSortOrder.values.length) {
-        state = state.copyWith(
-          sortOrder: TrackSortOrder.values[orderIdx],
-          sortAscending: asc ?? state.sortAscending,
-        );
-      }
+      final minDur = prefs.getInt(_prefMinDurationSec);
+      final blocked = prefs.getStringList(_prefBlacklistedFolders);
+      state = state.copyWith(
+        sortOrder: (orderIdx != null &&
+                orderIdx >= 0 &&
+                orderIdx < TrackSortOrder.values.length)
+            ? TrackSortOrder.values[orderIdx]
+            : state.sortOrder,
+        sortAscending: asc ?? state.sortAscending,
+        minDurationSec: (minDur ?? state.minDurationSec).clamp(0, 600),
+        blacklistedFolders:
+            blocked != null ? Set<String>.from(blocked) : state.blacklistedFolders,
+      );
     } catch (_) {}
   }
 
@@ -152,10 +259,10 @@ class LibraryController extends Notifier<LibraryState> {
   }
 
   Future<void> initAndScan() async {
-    await _loadSavedSortPrefs();
+    await _loadSavedPrefs();
     final cached = await ref.read(libraryRepositoryProvider).loadMergedTracks();
     if (cached.isNotEmpty) {
-      state = state.copyWith(tracks: cached);
+      state = state.copyWith(allTracks: cached);
     }
 
     final granted = await _hasAudioPermission();
@@ -200,9 +307,9 @@ class LibraryController extends Notifier<LibraryState> {
     }
   }
 
-  Future<void> scanLibrary({int minDurationMs = 10000}) async {
+  Future<void> scanLibrary({int minDurationMs = 0}) async {
     state = state.copyWith(
-      loading: state.tracks.isEmpty,
+      loading: state.allTracks.isEmpty,
       clearError: true,
     );
     try {
@@ -213,11 +320,11 @@ class LibraryController extends Notifier<LibraryState> {
       await repo.syncScannedTracks(scanned);
       final merged = await repo.loadMergedTracks();
       state = state.copyWith(
-        tracks: merged,
+        allTracks: merged,
         loading: false,
         permissionGranted: true,
       );
-      await ref.read(audioHandlerProvider).restoreSavedQueue(merged);
+      await ref.read(audioHandlerProvider).restoreSavedQueue(state.tracks);
     } catch (e) {
       state = state.copyWith(
         loading: false,
@@ -228,9 +335,57 @@ class LibraryController extends Notifier<LibraryState> {
 
   Future<void> reloadFromDb() async {
     final merged = await ref.read(libraryRepositoryProvider).loadMergedTracks();
-    state = state.copyWith(tracks: merged);
+    state = state.copyWith(allTracks: merged);
     final byKey = {for (final t in merged) t.key: t};
     await ref.read(audioHandlerProvider).updateTracksMetadata(byKey);
+  }
+
+  Future<void> reloadPrefsAndDb() async {
+    await _loadSavedPrefs();
+    await reloadFromDb();
+  }
+
+  Future<void> setMinDurationSec(int seconds) async {
+    final clamped = seconds.clamp(0, 600);
+    state = state.copyWith(minDurationSec: clamped);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefMinDurationSec, clamped);
+    } catch (_) {}
+  }
+
+  Future<void> toggleFolderBlacklist(String folderPath) async {
+    final next = Set<String>.from(state.blacklistedFolders);
+    if (!next.add(folderPath)) {
+      next.remove(folderPath);
+    }
+    await setBlacklistedFolders(next);
+  }
+
+  Future<void> setBlacklistedFolders(Set<String> folders) async {
+    state = state.copyWith(blacklistedFolders: Set<String>.unmodifiable(folders));
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefBlacklistedFolders, folders.toList());
+    } catch (_) {}
+  }
+
+  Future<void> clearFilters() async {
+    state = state.copyWith(
+      minDurationSec: 0,
+      blacklistedFolders: const <String>{},
+    );
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefMinDurationSec, 0);
+      await prefs.setStringList(_prefBlacklistedFolders, const []);
+    } catch (_) {}
+  }
+
+  Future<void> clearListeningStats() async {
+    _accumulatedMs = 0;
+    await ref.read(libraryRepositoryProvider).clearListeningStats();
+    await reloadFromDb();
   }
 
   Future<void> saveTrackOverride({

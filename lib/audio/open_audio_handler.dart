@@ -640,18 +640,23 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   double get playbackSpeed => _speedSubject.value;
   double get playbackPitch => _pitchSubject.value;
 
-  static const _lockscreenChannel = MethodChannel('openplayer/lockscreen');
+  static const _shakeEventChannel = EventChannel('openplayer/shake');
+  static const _shakeCmdChannel = MethodChannel('openplayer/shake_cmd');
 
   String? _globalBgPath;
-  String _globalBgFit = 'cover';
   bool _useGlobalCustomBg = false;
-  bool _lockscreenPlayerEnabled = true;
   int _themeSeedArgb = 0xFF00E5A3;
   int _themeAccentArgb = 0xFF38BDF8;
+  String _widgetStyle = 'artworkCard';
+  double _widgetOpacity = 0.84;
+  bool _widgetShowFavorite = true;
+  bool _shakeToSkip = false;
+  double _shakeSensitivity = 2.0;
 
   final List<StreamSubscription<dynamic>> _engineSubs = [];
   StreamSubscription<void>? _noisySub;
   StreamSubscription<AudioInterruptionEvent>? _interruptSub;
+  StreamSubscription<dynamic>? _shakeSub;
   bool _pausedByInterruption = false;
   DateTime _lastPersistedAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -663,8 +668,7 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   Future<void> _init() async {
     _bindEngine(_engine);
-    _bindLockscreenChannel();
-    // Pre-warm default lockscreen artwork so MediaSession always gets a crisp image immediately
+    // Pre-warm default notification artwork so MediaSession always gets a crisp image immediately
     unawaited(_metadataReader.getDefaultArtPath(_themeSeedArgb, _themeAccentArgb));
     try {
       final session = await AudioSession.instance;
@@ -706,139 +710,74 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } catch (_) {}
   }
 
-  void _bindLockscreenChannel() {
-    if (!Platform.isAndroid) return;
-    _lockscreenChannel.setMethodCallHandler((call) async {
-      if (_disposed || call.method != 'command') return null;
-      final args = call.arguments;
-      if (args is! Map) return null;
-      final cmd = args['command'] as String?;
-      switch (cmd) {
-        case 'toggle':
-          if (_engine.playing) {
-            await pause();
-          } else {
-            await play();
-          }
-        case 'play':
-          await play();
-        case 'pause':
-          await pause();
-        case 'next':
-          await skipToNext();
-        case 'prev':
-          await skipToPrevious();
-        case 'seek':
-          final ms = (args['positionMs'] as num?)?.toInt();
-          if (ms != null) {
-            await seek(Duration(milliseconds: ms));
-          }
-      }
-      return true;
-    });
-  }
-
-  Future<bool> hasLockscreenOverlayPermission() async {
-    if (!Platform.isAndroid) return false;
-    try {
-      return await _lockscreenChannel
-              .invokeMethod<bool>('hasOverlayPermission') ??
-          false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> requestLockscreenOverlayPermission() async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _lockscreenChannel.invokeMethod<void>('requestOverlayPermission');
-    } catch (_) {}
-  }
-
-  Future<void> openLockscreenPreview() async {
-    if (!Platform.isAndroid) return;
-    _pushLockscreenState();
-    try {
-      await _lockscreenChannel.invokeMethod<void>('openPreview');
-    } catch (_) {}
-  }
-
-  (String?, String) _resolveLiveLockscreenMedia(Track? t) {
-    final trackBg = t?.overrideBgPath;
-    if (trackBg != null && trackBg.isNotEmpty && File(trackBg).existsSync()) {
-      final fit = ThemeConfig.parseFit(
-        t?.overrideBgFit,
-        ThemeConfig.parseFit(_globalBgFit),
-      ).name;
-      return (trackBg, fit);
-    }
-    if (_useGlobalCustomBg &&
-        _globalBgPath != null &&
-        _globalBgPath!.isNotEmpty &&
-        File(_globalBgPath!).existsSync()) {
-      return (_globalBgPath, _globalBgFit);
-    }
-    final customCover = t?.overrideCoverPath;
-    if (customCover != null &&
-        customCover.isNotEmpty &&
-        File(customCover).existsSync()) {
-      return (customCover, 'cover');
-    }
-    return (null, 'cover');
-  }
-
-  void _pushLockscreenState({bool? forcePlaying}) {
+  void _updateShakeSubscription() {
     if (!Platform.isAndroid || _disposed) return;
-    final track = currentTrack;
-    final playing = forcePlaying ?? _engine.playing;
-    final (mediaPath, mediaFit) = _resolveLiveLockscreenMedia(track);
-    final durationMs =
-        (_engine.duration ?? track?.duration ?? Duration.zero).inMilliseconds;
-    unawaited(
-      _lockscreenChannel.invokeMethod<void>('updateState', {
-        'enabled': _lockscreenPlayerEnabled,
-        'playing': playing,
-        'hasTrack': track != null,
-        'title': track?.title ?? 'OpenPlayer',
-        'artist': track?.artist ?? '',
-        'durationMs': durationMs,
-        'positionMs': _engine.position.inMilliseconds,
-        'speed': _speedSubject.value,
-        'mediaPath': mediaPath,
-        'mediaFit': mediaFit,
-        'seedColor': _themeSeedArgb,
-        'accentColor': _themeAccentArgb,
-      }).catchError((_) {}),
-    );
+    if (_shakeToSkip) {
+      unawaited(
+        _shakeCmdChannel.invokeMethod<void>('setSensitivity', {
+          'sensitivity': _shakeSensitivity,
+        }).catchError((_) {}),
+      );
+      _shakeSub ??= _shakeEventChannel.receiveBroadcastStream().listen(
+        (_) {
+          if (!_disposed && _engine.playing && _tracksSubject.value.isNotEmpty) {
+            unawaited(HapticFeedback.mediumImpact());
+            unawaited(skipToNext());
+          }
+        },
+        onError: (_) {},
+      );
+    } else {
+      final sub = _shakeSub;
+      _shakeSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel());
+      }
+    }
   }
 
-  /// Syncs global wallpaper & theme colors from ThemeController so the lockscreen
-  /// notification and full-screen lockscreen player immediately reflect user media or default art.
+  /// Syncs global wallpaper, theme colors, widget appearance & shake gesture
+  /// settings from ThemeController so the notification card & home widgets stay in sync.
   Future<void> syncThemeBackdrop({
     String? globalBgPath,
-    String globalBgFit = 'cover',
     required bool useGlobalCustomBg,
-    bool lockscreenPlayerEnabled = true,
     required int seedArgb,
     required int accentArgb,
+    String widgetStyle = 'artworkCard',
+    double widgetOpacity = 0.84,
+    bool widgetShowFavorite = true,
+    bool shakeToSkip = false,
+    double shakeSensitivity = 2.0,
   }) async {
-    final changed = _globalBgPath != globalBgPath ||
-        _globalBgFit != globalBgFit ||
+    final artChanged = _globalBgPath != globalBgPath ||
         _useGlobalCustomBg != useGlobalCustomBg ||
-        _lockscreenPlayerEnabled != lockscreenPlayerEnabled ||
         _themeSeedArgb != seedArgb ||
         _themeAccentArgb != accentArgb;
+    final widgetChanged = artChanged ||
+        _widgetStyle != widgetStyle ||
+        (_widgetOpacity - widgetOpacity).abs() > 0.005 ||
+        _widgetShowFavorite != widgetShowFavorite;
+    final shakeChanged = _shakeToSkip != shakeToSkip ||
+        (_shakeSensitivity - shakeSensitivity).abs() > 0.05;
+
     _globalBgPath = globalBgPath;
-    _globalBgFit = globalBgFit;
     _useGlobalCustomBg = useGlobalCustomBg;
-    _lockscreenPlayerEnabled = lockscreenPlayerEnabled;
     _themeSeedArgb = seedArgb;
     _themeAccentArgb = accentArgb;
-    _pushLockscreenState();
+    _widgetStyle = widgetStyle;
+    _widgetOpacity = widgetOpacity;
+    _widgetShowFavorite = widgetShowFavorite;
+    _shakeToSkip = shakeToSkip;
+    _shakeSensitivity = shakeSensitivity;
+
+    if (shakeChanged) {
+      _updateShakeSubscription();
+    }
     unawaited(_metadataReader.getDefaultArtPath(seedArgb, accentArgb));
-    if (changed && _indexSubject.value >= 0) {
+    if (artChanged && _indexSubject.value >= 0) {
       await _updateMediaItemForIndex(_indexSubject.value);
+    } else if (widgetChanged) {
+      await _syncHomeWidget();
     }
   }
 
@@ -1052,7 +991,6 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final idx = _indexSubject.value;
     if (idx >= 0 && idx < next.length) {
       _publishCompactQueue(next, idx);
-      _pushLockscreenState();
       unawaited(_updateMediaItemForIndex(idx));
     }
   }
@@ -1075,11 +1013,25 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     try {
       final track = currentTrack;
       final playing = _engine.playing;
-      String? coverPath;
+      String? bgPath;
       if (track != null) {
-        coverPath = await _resolveNotificationArtAsync(track);
+        bgPath = await _resolveNotificationArtAsync(track);
+      } else {
+        bgPath = await _metadataReader.getDefaultArtPath(
+          _themeSeedArgb,
+          _themeAccentArgb,
+        );
       }
-      final sig = '${track?.key}|${track?.title}|${track?.artist}|$playing|$coverPath';
+      final fav = track?.favorite ?? false;
+      final durMs = (_engine.duration ?? track?.duration ?? Duration.zero)
+          .inMilliseconds;
+      final progress = durMs > 0
+          ? ((_engine.position.inMilliseconds / durMs) * 1000)
+              .round()
+              .clamp(0, 1000)
+          : 0;
+      final sig =
+          '${track?.key}|${track?.title}|${track?.artist}|$playing|$fav|$bgPath|$_widgetStyle|${_widgetOpacity.toStringAsFixed(2)}|$_widgetShowFavorite|$_themeSeedArgb|$_themeAccentArgb|${progress ~/ 25}';
       if (sig == _lastWidgetSignature) return;
       _lastWidgetSignature = sig;
 
@@ -1092,8 +1044,23 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         track?.artist ?? 'Выберите трек',
       );
       await HomeWidget.saveWidgetData<bool>('widget_playing', playing);
-      await HomeWidget.saveWidgetData<String?>('widget_cover', coverPath);
+      await HomeWidget.saveWidgetData<bool>('widget_favorite', fav);
+      await HomeWidget.saveWidgetData<String?>('widget_cover', bgPath);
+      await HomeWidget.saveWidgetData<String>('widget_style', _widgetStyle);
+      await HomeWidget.saveWidgetData<int>(
+        'widget_opacity',
+        (_widgetOpacity * 255).round().clamp(64, 255),
+      );
+      await HomeWidget.saveWidgetData<bool>(
+        'widget_show_fav',
+        _widgetShowFavorite,
+      );
+      await HomeWidget.saveWidgetData<int>('widget_seed', _themeSeedArgb);
+      await HomeWidget.saveWidgetData<int>('widget_accent', _themeAccentArgb);
+      await HomeWidget.saveWidgetData<int>('widget_progress', progress);
+
       await HomeWidget.updateWidget(androidName: 'NowPlayingWidget');
+      await HomeWidget.updateWidget(androidName: 'NowPlayingLargeWidget');
     } catch (_) {}
   }
 
@@ -1115,21 +1082,13 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     return mediaPath;
   }
 
-  /// Resolves lockscreen & notification artwork strictly from:
+  /// Resolves notification & widget backdrop strictly from:
   /// 1) Per-track uploaded photo/video wallpaper
-  /// 2) Per-track manual cover override
-  /// 3) Global uploaded photo/video wallpaper
-  /// 4) Clean rendered OpenPlayer default background (never null, never stale MediaStore covers).
+  /// 2) Global uploaded photo/video wallpaper
+  /// 3) Clean rendered OpenPlayer default theme background (never null, never track cover art).
   String? _resolveNotificationArtSync(Track t) {
     final trackBg = _resolveCustomMediaSync(t.overrideBgPath);
     if (trackBg != null) return trackBg;
-
-    final customCover = t.overrideCoverPath;
-    if (customCover != null &&
-        customCover.isNotEmpty &&
-        File(customCover).existsSync()) {
-      return customCover;
-    }
 
     if (_useGlobalCustomBg) {
       final globalBg = _resolveCustomMediaSync(_globalBgPath);
@@ -1145,13 +1104,6 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<String?> _resolveNotificationArtAsync(Track t) async {
     final trackBg = await _resolveCustomMediaAsync(t.overrideBgPath);
     if (trackBg != null) return trackBg;
-
-    final customCover = t.overrideCoverPath;
-    if (customCover != null &&
-        customCover.isNotEmpty &&
-        File(customCover).existsSync()) {
-      return customCover;
-    }
 
     if (_useGlobalCustomBg) {
       final globalBg = await _resolveCustomMediaAsync(_globalBgPath);
@@ -1472,13 +1424,13 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         },
       ),
     );
-    _pushLockscreenState(forcePlaying: playing);
   }
 
   Future<void> disposeHandler() async {
     _disposed = true;
     await _noisySub?.cancel();
     await _interruptSub?.cancel();
+    await _shakeSub?.cancel();
     for (final s in _engineSubs) {
       await s.cancel();
     }

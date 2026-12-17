@@ -3,11 +3,8 @@ package com.openplayer.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -23,6 +20,8 @@ class MainActivity : AudioServiceActivity() {
         val keptNotificationIconRes: Int = R.drawable.ic_notification
         const val MEDIA_CHANNEL_ID = "com.openplayer.app.media"
     }
+
+    private var shakePlugin: ShakeDetectorPlugin? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,55 +57,17 @@ class MainActivity : AudioServiceActivity() {
             .setMethodCallHandler(visualizerPlugin)
         EventChannel(messenger, "openplayer/visualizer")
             .setStreamHandler(visualizerPlugin)
-        val lockscreenChannel = MethodChannel(messenger, "openplayer/lockscreen")
-        LockscreenBridge.attachChannel(applicationContext, lockscreenChannel)
-        lockscreenChannel.setMethodCallHandler { call, result ->
-            when (call.method) {
-                "updateState" -> {
-                    val state = LockscreenState(
-                        enabled = call.argument<Boolean>("enabled") ?: true,
-                        playing = call.argument<Boolean>("playing") ?: false,
-                        hasTrack = call.argument<Boolean>("hasTrack") ?: false,
-                        title = call.argument<String>("title") ?: "OpenPlayer",
-                        artist = call.argument<String>("artist") ?: "",
-                        durationMs = (call.argument<Number>("durationMs")?.toLong()) ?: 0L,
-                        positionMs = (call.argument<Number>("positionMs")?.toLong()) ?: 0L,
-                        positionUpdatedAtMs = System.currentTimeMillis(),
-                        speed = (call.argument<Number>("speed")?.toFloat()) ?: 1.0f,
-                        mediaPath = call.argument<String>("mediaPath"),
-                        mediaFit = call.argument<String>("mediaFit") ?: "cover",
-                        seedColor = (call.argument<Number>("seedColor")?.toLong() ?: 0xFF00E5A3L).toInt(),
-                        accentColor = (call.argument<Number>("accentColor")?.toLong() ?: 0xFF38BDF8L).toInt(),
-                    )
-                    LockscreenBridge.updateState(state)
-                    result.success(true)
-                }
-                "hasOverlayPermission" -> {
-                    result.success(LockscreenBridge.canDrawOverlays(applicationContext))
-                }
-                "requestOverlayPermission" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                        !Settings.canDrawOverlays(applicationContext)
-                    ) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName"),
-                        ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        try {
-                            startActivity(intent)
-                        } catch (_: Exception) {}
-                    }
-                    result.success(true)
-                }
-                "openPreview" -> {
-                    LockscreenBridge.launchLockscreenActivity(this, preview = true)
-                    result.success(true)
-                }
-                else -> result.notImplemented()
-            }
-        }
+
+        val shake = ShakeDetectorPlugin(applicationContext)
+        shakePlugin = shake
+        MethodChannel(messenger, "openplayer/shake_cmd")
+            .setMethodCallHandler(shake)
+        EventChannel(messenger, "openplayer/shake")
+            .setStreamHandler(shake)
+
+        val widgetCmdChannel = MethodChannel(messenger, "openplayer/widget_cmd")
+        WidgetActionBridge.attachChannel(widgetCmdChannel)
+
         MethodChannel(messenger, "openplayer/app")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -120,8 +81,9 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
-        // Release visualizer UI capture on destroy, but keep AudioFx & AudioService alive for background playback
+        // Release UI sensor/visualizer listeners on destroy, keep AudioFx & AudioService alive
         visualizerPlugin.release()
+        shakePlugin?.release()
         super.onDestroy()
     }
 }

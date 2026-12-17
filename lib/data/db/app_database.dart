@@ -60,9 +60,17 @@ class DbTrackStats extends Table {
   IntColumn get playCount => integer().withDefault(const Constant(0))();
   IntColumn get lastPlayedAt => integer().nullable()();
   BoolColumn get favorite => boolean().withDefault(const Constant(false))();
+  IntColumn get totalListenMs => integer().withDefault(const Constant(0))();
 
   @override
   Set<Column<Object>> get primaryKey => {trackKey};
+}
+
+class DbPlayHistory extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get trackKey => text()();
+  IntColumn get playedAt => integer()();
+  IntColumn get listenedMs => integer().withDefault(const Constant(0))();
 }
 
 class DbThemePresets extends Table {
@@ -96,6 +104,7 @@ class DbEqPresets extends Table {
     DbPlaylists,
     DbPlaylistEntries,
     DbTrackStats,
+    DbPlayHistory,
     DbThemePresets,
     DbEqPresets,
   ],
@@ -104,7 +113,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -118,6 +127,13 @@ class AppDatabase extends _$AppDatabase {
               dbTrackOverrides,
               dbTrackOverrides.bgFit,
             );
+          }
+          if (from < 3) {
+            await migrator.addColumn(
+              dbTrackStats,
+              dbTrackStats.totalListenMs,
+            );
+            await migrator.createTable(dbPlayHistory);
           }
         },
       );

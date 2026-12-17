@@ -3,6 +3,7 @@ import '../features/equalizer/equalizer_screen.dart';
 import '../features/library/library_screen.dart';
 import '../features/player/now_playing_screen.dart';
 import '../features/settings/appearance_editor.dart';
+import '../features/stats/stats_screen.dart';
 
 final appRouter = GoRouter(
   initialLocation: '/',
@@ -33,6 +34,13 @@ final appRouter = GoRouter(
       pageBuilder: (context, state) => NoTransitionPage(
         key: state.pageKey,
         child: const EqualizerScreen(),
+      ),
+    ),
+    GoRoute(
+      path: '/stats',
+      pageBuilder: (context, state) => NoTransitionPage(
+        key: state.pageKey,
+        child: const StatsScreen(),
       ),
     ),
   ],

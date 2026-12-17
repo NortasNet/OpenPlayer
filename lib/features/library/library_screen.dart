@@ -15,6 +15,8 @@ import '../player/mini_player.dart';
 import '../playlists/add_to_playlist_sheet.dart';
 import '../playlists/playlist_detail_screen.dart';
 import '../playlists/playlists_tab.dart';
+import '../settings/backup_sheet.dart';
+import '../settings/library_filter_sheet.dart';
 import 'library_controller.dart';
 
 Route<T> instantRoute<T>(Widget page) {
@@ -223,15 +225,44 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     icon: const Icon(Icons.more_vert_rounded),
                     onSelected: (v) {
                       switch (v) {
+                        case 'stats':
+                          context.push('/stats');
+                        case 'filter':
+                          showLibraryFilterSheet(context);
                         case 'eq':
                           context.push('/equalizer');
                         case 'timer':
                           showSleepTimerSheet(context, ref);
+                        case 'backup':
+                          showBackupRestoreSheet(context);
                         case 'rescan':
                           ctrl.scanLibrary();
                       }
                     },
                     itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'stats',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.insights_rounded),
+                          title: Text('Статистика'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'filter',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            (lib.minDurationSec > 0 ||
+                                    lib.blacklistedFolders.isNotEmpty)
+                                ? Icons.filter_alt_rounded
+                                : Icons.filter_alt_outlined,
+                          ),
+                          title: const Text('Фильтр аудио и папок'),
+                        ),
+                      ),
                       const PopupMenuItem(
                         value: 'eq',
                         child: ListTile(
@@ -252,6 +283,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                                 : Icons.bedtime_outlined,
                           ),
                           title: const Text('Таймер сна'),
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'backup',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.backup_rounded),
+                          title: Text('Резервная копия'),
                         ),
                       ),
                       const PopupMenuItem(
