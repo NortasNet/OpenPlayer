@@ -4,13 +4,18 @@ import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.Shader
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import android.util.Size
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -40,12 +45,26 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
             "extractCover" -> {
                 val uriStr = call.argument<String>("uri") ?: ""
                 val path = call.argument<String>("path") ?: ""
-                val albumId = call.argument<Number>("albumId")?.toLong() ?: 0L
-                val album = call.argument<String>("album") ?: ""
-                val folder = call.argument<String>("folder") ?: ""
                 val destPath = call.argument<String>("destPath") ?: ""
                 executor.execute {
-                    val ok = extractCoverToFile(uriStr, path, albumId, album, folder, destPath)
+                    val ok = extractCoverToFile(uriStr, path, destPath)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+            "extractVideoFrame" -> {
+                val videoPath = call.argument<String>("videoPath") ?: ""
+                val destPath = call.argument<String>("destPath") ?: ""
+                executor.execute {
+                    val ok = extractVideoFrameToFile(videoPath, destPath)
+                    mainHandler.post { result.success(ok) }
+                }
+            }
+            "renderDefaultArt" -> {
+                val seedColor = (call.argument<Number>("seedColor")?.toLong() ?: 0xFF00E5A3L).toInt()
+                val accentColor = (call.argument<Number>("accentColor")?.toLong() ?: 0xFF38BDF8L).toInt()
+                val destPath = call.argument<String>("destPath") ?: ""
+                executor.execute {
+                    val ok = renderDefaultArtToFile(seedColor, accentColor, destPath)
                     mainHandler.post { result.success(ok) }
                 }
             }
@@ -357,46 +376,11 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
         }
     }
 
-    private fun isGenericFolderAlbum(album: String, folder: String): Boolean {
-        val clean = album.trim().lowercase()
-        if (clean.isEmpty() || clean == "<unknown>" || clean == "unknown" || clean == "неизвестный альбом") {
-            return true
-        }
-        val folderName = File(folder).name.trim().lowercase()
-        if (folderName.isNotEmpty() && clean == folderName) {
-            return true
-        }
-        val genericNames = setOf(
-            "download",
-            "downloads",
-            "music",
-            "audio",
-            "telegram",
-            "telegram audio",
-            "telegram documents",
-            "vk",
-            "vk music",
-            "whatsapp audio",
-            "recordings",
-            "sound",
-            "sounds",
-            "media",
-            "dcim",
-            "documents",
-            "ringtones",
-            "notifications",
-            "podcasts",
-            "0",
-        )
-        return clean in genericNames
-    }
-
+    /// Strict per-file embedded art extractor. Never falls back to Android MediaStore
+    /// shared album/folder thumbnails, which bleed covers onto unrelated coverless songs.
     private fun extractCoverToFile(
         uriStr: String,
         path: String,
-        albumId: Long,
-        album: String,
-        folder: String,
         destPath: String,
     ): Boolean {
         if (destPath.isEmpty()) return false
@@ -415,55 +399,114 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
             return true
         }
 
-        // 3. Android 10+ MediaStore AUDIO item thumbnail — track-specific (never bleeds from other songs!)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.isNotEmpty()) {
-            try {
-                val bmp = context.contentResolver.loadThumbnail(
-                    Uri.parse(uriStr),
-                    Size(600, 600),
-                    null,
-                )
-                FileOutputStream(destFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                bmp.recycle()
-                if (destFile.exists() && destFile.length() > 32) return true
-            } catch (_: Exception) {}
-        }
-
-        // 4. MediaStore ALBUM thumbnail — ONLY for real album tags (skip generic Download/Music/folder albums
-        //    so a coverless track never inherits a completely different song's cover from the same folder).
-        val allowAlbumFallback = albumId > 0 && !isGenericFolderAlbum(album, folder)
-        if (allowAlbumFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val albumUri = ContentUris.withAppendedId(
-                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
-                    albumId,
-                )
-                val bmp = context.contentResolver.loadThumbnail(albumUri, Size(600, 600), null)
-                FileOutputStream(destFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                bmp.recycle()
-                if (destFile.exists() && destFile.length() > 32) return true
-            } catch (_: Exception) {}
-        }
-
-        // 5. Legacy MediaStore album art URI (also gated to real album tags)
-        if (allowAlbumFallback) {
-            try {
-                val artUri = ContentUris.withAppendedId(
-                    Uri.parse("content://media/external/audio/albumart"),
-                    albumId,
-                )
-                context.contentResolver.openInputStream(artUri)?.use { input ->
-                    val bytes = input.readBytes()
-                    if (writeImageBytes(destFile, bytes)) return true
-                }
-            } catch (_: Exception) {}
-        }
-
         return false
+    }
+
+    /// Extracts a crisp center-cropped square JPEG frame from a user's video wallpaper
+    /// for use in the lockscreen media card and home screen widget.
+    private fun extractVideoFrameToFile(videoPath: String, destPath: String): Boolean {
+        if (videoPath.isEmpty() || destPath.isEmpty()) return false
+        val src = File(videoPath)
+        if (!src.exists()) return false
+        val destFile = File(destPath)
+        destFile.parentFile?.mkdirs()
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoPath)
+            val raw = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
+                ?: return false
+            val side = minOf(raw.width, raw.height).coerceAtLeast(1)
+            val left = (raw.width - side) / 2
+            val top = (raw.height - side) / 2
+            val targetSize = 512
+            val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(
+                raw,
+                Rect(left, top, left + side, top + side),
+                Rect(0, 0, targetSize, targetSize),
+                paint,
+            )
+            raw.recycle()
+            FileOutputStream(destFile).use { stream ->
+                out.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+            }
+            out.recycle()
+            destFile.exists() && destFile.length() > 32
+        } catch (_: Exception) {
+            false
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+    }
+
+    /// Renders a clean midnight obsidian ambient card tinted with the app's seed/accent colors.
+    /// Used as the default lockscreen media artwork when the user has not set a wallpaper.
+    private fun renderDefaultArtToFile(seedColor: Int, accentColor: Int, destPath: String): Boolean {
+        if (destPath.isEmpty()) return false
+        val destFile = File(destPath)
+        destFile.parentFile?.mkdirs()
+
+        return try {
+            val size = 512
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            // Base obsidian night gradient
+            paint.shader = LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                intArrayOf(
+                    Color.rgb(10, 14, 24),
+                    Color.rgb(16, 22, 36),
+                    Color.rgb(8, 11, 20),
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+
+            // Soft primary aurora glow (top-left)
+            val seedGlow = Color.argb(128, Color.red(seedColor), Color.green(seedColor), Color.blue(seedColor))
+            paint.shader = RadialGradient(
+                size * 0.28f, size * 0.26f, size * 0.62f,
+                intArrayOf(seedGlow, Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+
+            // Secondary accent glow (bottom-right)
+            val accentGlow = Color.argb(110, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            paint.shader = RadialGradient(
+                size * 0.78f, size * 0.76f, size * 0.58f,
+                intArrayOf(accentGlow, Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+
+            // Subtle geometric ambient rings
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f
+            paint.color = Color.argb(42, 255, 255, 255)
+            canvas.drawCircle(size * 0.5f, size * 0.5f, size * 0.24f, paint)
+            paint.strokeWidth = 2f
+            paint.color = Color.argb(26, Color.red(seedColor), Color.green(seedColor), Color.blue(seedColor))
+            canvas.drawCircle(size * 0.5f, size * 0.5f, size * 0.36f, paint)
+
+            FileOutputStream(destFile).use { stream ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+            bmp.recycle()
+            destFile.exists() && destFile.length() > 32
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun queryAudio(minDurationMs: Int): List<Map<String, Any?>> {

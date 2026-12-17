@@ -69,3 +69,11 @@ final shuffleProvider = StreamProvider<bool>((ref) {
 final repeatModeProvider = StreamProvider<RepeatModeX>((ref) {
   return ref.watch(audioHandlerProvider).repeatStream;
 });
+
+final playbackSpeedProvider = StreamProvider<double>((ref) {
+  return ref.watch(audioHandlerProvider).speedStream;
+});
+
+final playbackPitchProvider = StreamProvider<double>((ref) {
+  return ref.watch(audioHandlerProvider).pitchStream;
+});

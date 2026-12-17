@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../audio/fx_channel.dart';
+import '../../core/providers.dart';
 import '../../widgets/blurred_background.dart';
 
 class EqualizerScreen extends ConsumerWidget {
@@ -10,6 +11,9 @@ class EqualizerScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final fx = ref.watch(eqControllerProvider);
     final ctrl = ref.read(eqControllerProvider.notifier);
+    final handler = ref.read(audioHandlerProvider);
+    final speed = ref.watch(playbackSpeedProvider).value ?? 1.0;
+    final pitch = ref.watch(playbackPitchProvider).value ?? 1.0;
     final scheme = Theme.of(context).colorScheme;
     final info = fx.info;
 
@@ -219,6 +223,65 @@ class EqualizerScreen extends ConsumerWidget {
             enabled: true,
             onChanged: (v) => ctrl.setCrossfadeSeconds(v.round()),
           ),
+
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Скорость и тон (Slowed / Sped Up)',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+              if ((speed - 1.0).abs() > 0.01 || (pitch - 1.0).abs() > 0.01)
+                TextButton(
+                  onPressed: () => handler.setSpeedAndPitch(1.0, 1.0),
+                  child: const Text('Сбросить'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final preset in const [
+                ('Обычный', 1.0, 1.0),
+                ('Slowed', 0.85, 0.85),
+                ('Ultra Slowed', 0.75, 0.75),
+                ('Sped Up', 1.20, 1.15),
+              ])
+                ChoiceChip(
+                  label: Text(preset.$1),
+                  selected: (speed - preset.$2).abs() < 0.02 &&
+                      (pitch - preset.$3).abs() < 0.02,
+                  onSelected: (_) =>
+                      handler.setSpeedAndPitch(preset.$2, preset.$3),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _RangeSliderRow(
+            label: 'Скорость',
+            valueLabel: '${speed.toStringAsFixed(2)}x',
+            value: speed,
+            min: 0.5,
+            max: 2.0,
+            divisions: 30,
+            onChanged: handler.setSpeed,
+          ),
+          _RangeSliderRow(
+            label: 'Тон (Pitch)',
+            valueLabel: '${pitch.toStringAsFixed(2)}x',
+            value: pitch,
+            min: 0.5,
+            max: 1.5,
+            divisions: 20,
+            onChanged: handler.setPitch,
+          ),
         ],
       ),
     ),
@@ -303,6 +366,53 @@ class _EffectSlider extends StatelessWidget {
           max: max,
           divisions: divisions,
           onChanged: enabled ? onChanged : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _RangeSliderRow extends StatelessWidget {
+  const _RangeSliderRow({
+    required this.label,
+    required this.valueLabel,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String valueLabel;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(label)),
+            Text(
+              valueLabel,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ],
+        ),
+        Slider(
+          value: value.clamp(min, max),
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: onChanged,
         ),
       ],
     );

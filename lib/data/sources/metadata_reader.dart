@@ -1,7 +1,9 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,16 +13,23 @@ class MetadataReaderService {
   static const int _maxMemoryEntries = 500;
   final LinkedHashMap<String, String?> _lruCache = LinkedHashMap();
   final Map<String, Future<String?>> _inFlight = {};
+  final Map<String, String> _videoThumbCache = {};
+  final Map<String, String> _defaultArtCache = {};
   Directory? _coversDir;
 
   Future<Directory> _ensureCoversDir() async {
     if (_coversDir != null) return _coversDir!;
     final dir = await getApplicationSupportDirectory();
-    final covers = Directory(p.join(dir.path, 'covers_cache_v4'));
+    final covers = Directory(p.join(dir.path, 'covers_cache_v5'));
     if (!await covers.exists()) {
       await covers.create(recursive: true);
-      // Clean up legacy caches (including v3 which could cache shared folder album thumbnails)
-      for (final legacy in const ['covers_cache', 'covers_cache_v2', 'covers_cache_v3']) {
+      // Clean up legacy caches that could hold shared MediaStore album thumbnails
+      for (final legacy in const [
+        'covers_cache',
+        'covers_cache_v2',
+        'covers_cache_v3',
+        'covers_cache_v4',
+      ]) {
         final oldDir = Directory(p.join(dir.path, legacy));
         if (await oldDir.exists()) {
           oldDir.delete(recursive: true).catchError((_) => oldDir);
@@ -29,6 +38,80 @@ class MetadataReaderService {
     }
     _coversDir = covers;
     return covers;
+  }
+
+  String? getCachedVideoThumbSync(String videoPath) {
+    final cached = _videoThumbCache[videoPath];
+    if (cached != null && File(cached).existsSync()) return cached;
+    return null;
+  }
+
+  /// Extracts & caches a crisp 512x512 JPEG thumbnail frame from a local video wallpaper.
+  Future<String?> getVideoThumbnailPath(String videoPath) async {
+    if (videoPath.isEmpty || !Platform.isAndroid) return null;
+    final existing = getCachedVideoThumbSync(videoPath);
+    if (existing != null) return existing;
+    try {
+      final src = File(videoPath);
+      if (!await src.exists()) return null;
+      final stat = await src.stat();
+      final hash = sha1
+          .convert(utf8.encode('$videoPath|${stat.size}|${stat.modified.millisecondsSinceEpoch}'))
+          .toString()
+          .substring(0, 16);
+      final coversDir = await _ensureCoversDir();
+      final dest = File(p.join(coversDir.path, 'vid_$hash.jpg'));
+      if (await dest.exists() && await dest.length() > 32) {
+        _videoThumbCache[videoPath] = dest.path;
+        return dest.path;
+      }
+      final ok = await _scannerChannel.invokeMethod<bool>(
+        'extractVideoFrame',
+        {'videoPath': videoPath, 'destPath': dest.path},
+      );
+      if (ok == true && await dest.exists() && await dest.length() > 32) {
+        _videoThumbCache[videoPath] = dest.path;
+        return dest.path;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? getCachedDefaultArtSync(int seedArgb, int accentArgb) {
+    final key = '${seedArgb.toRadixString(16)}_${accentArgb.toRadixString(16)}';
+    final cached = _defaultArtCache[key];
+    if (cached != null && File(cached).existsSync()) return cached;
+    return null;
+  }
+
+  /// Renders & caches a clean default midnight-obsidian background PNG for the lockscreen
+  /// so MediaSession always receives a fresh non-null image and never shows stale covers.
+  Future<String?> getDefaultArtPath(int seedArgb, int accentArgb) async {
+    final key = '${seedArgb.toRadixString(16)}_${accentArgb.toRadixString(16)}';
+    final existing = getCachedDefaultArtSync(seedArgb, accentArgb);
+    if (existing != null) return existing;
+    if (!Platform.isAndroid) return null;
+    try {
+      final coversDir = await _ensureCoversDir();
+      final dest = File(p.join(coversDir.path, 'default_bg_$key.png'));
+      if (await dest.exists() && await dest.length() > 32) {
+        _defaultArtCache[key] = dest.path;
+        return dest.path;
+      }
+      final ok = await _scannerChannel.invokeMethod<bool>(
+        'renderDefaultArt',
+        {
+          'seedColor': seedArgb,
+          'accentColor': accentArgb,
+          'destPath': dest.path,
+        },
+      );
+      if (ok == true && await dest.exists() && await dest.length() > 32) {
+        _defaultArtCache[key] = dest.path;
+        return dest.path;
+      }
+    } catch (_) {}
+    return null;
   }
 
   String? getCachedCoverSync(String trackKey) {
@@ -113,12 +196,15 @@ class MetadataReaderService {
           }
         }
 
-        // 3. Folder art fallback
+        // 3. Folder art fallback (only for dedicated album subfolders, never shared Download/Music/Telegram dirs)
         if (filePath.isNotEmpty) {
-          final folderFallback = await _findFolderArt(File(filePath).parent);
-          if (folderFallback != null) {
-            _putLru(trackKey, folderFallback);
-            return folderFallback;
+          final parentDir = File(filePath).parent;
+          if (!_isGenericMediaFolder(parentDir.path)) {
+            final folderFallback = await _findFolderArt(parentDir);
+            if (folderFallback != null) {
+              _putLru(trackKey, folderFallback);
+              return folderFallback;
+            }
           }
         }
 
@@ -131,6 +217,30 @@ class MetadataReaderService {
         _inFlight.remove(trackKey);
       }
     });
+  }
+
+  bool _isGenericMediaFolder(String dirPath) {
+    final name = p.basename(dirPath).trim().toLowerCase();
+    const generic = {
+      'download',
+      'downloads',
+      'music',
+      'audio',
+      'telegram',
+      'telegram audio',
+      'telegram documents',
+      'vk',
+      'vk music',
+      'whatsapp audio',
+      'recordings',
+      'sounds',
+      'sound',
+      'media',
+      'dcim',
+      'documents',
+      '0',
+    };
+    return name.isEmpty || generic.contains(name);
   }
 
   Future<String?> _findFolderArt(Directory dir) async {

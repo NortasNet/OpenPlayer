@@ -84,6 +84,7 @@ class ThemeController extends Notifier<ThemeState> {
     await _loadUserPresets();
 
     final handler = ref.read(audioHandlerProvider);
+    unawaited(_syncLockscreenBackdrop(loaded));
     _trackSub = handler.currentTrackStream.listen((track) {
       if (track != null && state.config.colorSource == ColorSource.cover) {
         _extractCoverColor(track);
@@ -157,6 +158,7 @@ class ThemeController extends Notifier<ThemeState> {
         unawaited(_extractCoverColor(current));
       }
     }
+    unawaited(_syncLockscreenBackdrop(next));
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefKey, next.toJsonString());
     if (presetId != null) {
@@ -164,6 +166,17 @@ class ThemeController extends Notifier<ThemeState> {
     } else if (clearPresetId) {
       await prefs.remove(_prefPresetId);
     }
+  }
+
+  Future<void> _syncLockscreenBackdrop(ThemeConfig cfg) async {
+    try {
+      await ref.read(audioHandlerProvider).syncThemeBackdrop(
+            globalBgPath: cfg.customBgImagePath,
+            useGlobalCustomBg: cfg.bg == BackgroundStyle.customImage,
+            seedArgb: cfg.seed.toARGB32(),
+            accentArgb: cfg.accent.toARGB32(),
+          );
+    } catch (_) {}
   }
 
   Future<void> applyPreset(String id, ThemeConfig config) async {

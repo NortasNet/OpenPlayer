@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -72,6 +73,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final duration = ref.watch(durationProvider).value ?? track.duration;
     final shuffle = ref.watch(shuffleProvider).value ?? false;
     final repeat = ref.watch(repeatModeProvider).value ?? RepeatModeX.off;
+    final speed = ref.watch(playbackSpeedProvider).value ?? 1.0;
+    final pitch = ref.watch(playbackPitchProvider).value ?? 1.0;
+    final isSpeedModified =
+        (speed - 1.0).abs() > 0.01 || (pitch - 1.0).abs() > 0.01;
     final sleepTimer = ref.watch(sleepTimerProvider);
     final handler = ref.read(audioHandlerProvider);
     final scheme = Theme.of(context).colorScheme;
@@ -123,6 +128,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             context.push('/appearance');
                           case 'track_bg':
                             showTrackWallpaperSheet(context, track);
+                          case 'speed':
+                            _showSpeedPitchSheet(context, ref);
                           case 'edit':
                             showEditTrackSheet(context, track);
                           case 'note':
@@ -148,6 +155,15 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             contentPadding: EdgeInsets.zero,
                             leading: Icon(Icons.wallpaper_rounded),
                             title: Text('Обои для этого трека'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'speed',
+                          child: ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.speed_rounded),
+                            title: Text('Скорость и тон (Slowed / Sped Up)'),
                           ),
                         ),
                         PopupMenuItem(
@@ -203,7 +219,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                       },
                     ),
 
-                    // Page 1: Song (Cover or clean wallpaper canvas + optional note)
+                    // Page 1: Song (Cover or clean wallpaper canvas + optional note + double-tap ±10s seek)
                     _SongCanvasView(
                       track: track,
                       cfg: cfg,
@@ -213,6 +229,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                       onCloseNote: () =>
                           setState(() => _showPlayerNote = false),
                       onEditNote: () => _editPlayerNoteDialog(context, cfg),
+                      onSeekDelta: (delta) {
+                        var next = position + delta;
+                        if (next < Duration.zero) next = Duration.zero;
+                        if (duration > Duration.zero && next > duration) {
+                          next = duration;
+                        }
+                        handler.seek(next);
+                      },
                     ),
 
                     // Page 2: Inline Lyrics (like reference screenshot)
@@ -288,6 +312,26 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 ],
                               ),
                             ),
+                            if (isSpeedModified)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  label: Text(
+                                    '${speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}x',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: scheme.primary,
+                                    ),
+                                  ),
+                                  onPressed: () =>
+                                      _showSpeedPitchSheet(context, ref),
+                                ),
+                              ),
                             IconButton(
                               icon: Icon(
                                 track.favorite
@@ -466,6 +510,17 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     );
   }
 
+  Future<void> _showSpeedPitchSheet(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => const _SpeedPitchSheet(),
+    );
+  }
+
   Future<void> _editPlayerNoteDialog(
     BuildContext context,
     ThemeConfig cfg,
@@ -597,7 +652,7 @@ class _TopSectionSwitcher extends StatelessWidget {
   }
 }
 
-class _SongCanvasView extends StatelessWidget {
+class _SongCanvasView extends StatefulWidget {
   const _SongCanvasView({
     required this.track,
     required this.cfg,
@@ -606,6 +661,7 @@ class _SongCanvasView extends StatelessWidget {
     required this.showNote,
     required this.onCloseNote,
     required this.onEditNote,
+    required this.onSeekDelta,
   });
 
   final Track track;
@@ -615,79 +671,269 @@ class _SongCanvasView extends StatelessWidget {
   final bool showNote;
   final VoidCallback onCloseNote;
   final VoidCallback onEditNote;
+  final ValueChanged<Duration> onSeekDelta;
+
+  @override
+  State<_SongCanvasView> createState() => _SongCanvasViewState();
+}
+
+class _SongCanvasViewState extends State<_SongCanvasView> {
+  Offset? _lastDoubleTapLocal;
+  String? _seekBadgeText;
+  bool _seekBadgeForward = true;
+  Timer? _badgeTimer;
+
+  @override
+  void dispose() {
+    _badgeTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleDoubleTap(double width) {
+    final dx = _lastDoubleTapLocal?.dx ?? (width / 2);
+    final isForward = dx >= width * 0.5;
+    widget.onSeekDelta(
+      isForward ? const Duration(seconds: 10) : const Duration(seconds: -10),
+    );
+    _badgeTimer?.cancel();
+    setState(() {
+      _seekBadgeForward = isForward;
+      _seekBadgeText = isForward ? '+10 сек' : '−10 сек';
+    });
+    _badgeTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _seekBadgeText = null);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        if (!hideCover)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final pad = cfg.playerStyle == PlayerStyle.bigCover ? 22.0 : 44.0;
-              final baseArt = (constraints.maxWidth - pad)
-                  .clamp(180.0, constraints.maxHeight - 16);
+    final cfg = widget.cfg;
+    final scheme = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onDoubleTapDown: (details) =>
+              _lastDoubleTapLocal = details.localPosition,
+          onDoubleTap: () => _handleDoubleTap(outerConstraints.maxWidth),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (!widget.hideCover)
+                Builder(
+                  builder: (context) {
+                    final pad =
+                        cfg.playerStyle == PlayerStyle.bigCover ? 22.0 : 44.0;
+                    final baseArt = (outerConstraints.maxWidth - pad)
+                        .clamp(180.0, outerConstraints.maxHeight - 16);
 
-              Widget coverWidget;
-              if (cfg.playerStyle == PlayerStyle.vinyl) {
-                coverWidget = VinylCoverWidget(
-                  track: track,
-                  size: baseArt,
-                  isPlaying: playing,
-                  animationSpeed: cfg.animationSpeed,
-                );
-              } else if (cfg.playerStyle == PlayerStyle.minimal) {
-                coverWidget = CoverArt(
-                  track: track,
-                  size: baseArt * 0.76,
-                  borderRadius: cfg.cornerRadius,
-                  shape: cfg.coverShape,
-                  elevation: 8,
-                  allowVideoFallback: true,
-                );
-              } else {
-                coverWidget = CoverArt(
-                  track: track,
-                  size: baseArt,
-                  borderRadius: cfg.cornerRadius + 4,
-                  shape: cfg.coverShape,
-                  elevation: cfg.playerStyle == PlayerStyle.bigCover ? 18 : 14,
-                  allowVideoFallback: true,
-                );
-              }
+                    Widget coverWidget;
+                    if (cfg.playerStyle == PlayerStyle.vinyl) {
+                      coverWidget = VinylCoverWidget(
+                        track: widget.track,
+                        size: baseArt,
+                        isPlaying: widget.playing,
+                        animationSpeed: cfg.animationSpeed,
+                      );
+                    } else if (cfg.playerStyle == PlayerStyle.minimal) {
+                      coverWidget = CoverArt(
+                        track: widget.track,
+                        size: baseArt * 0.76,
+                        borderRadius: cfg.cornerRadius,
+                        shape: cfg.coverShape,
+                        elevation: 8,
+                        allowVideoFallback: true,
+                      );
+                    } else {
+                      coverWidget = CoverArt(
+                        track: widget.track,
+                        size: baseArt,
+                        borderRadius: cfg.cornerRadius + 4,
+                        shape: cfg.coverShape,
+                        elevation:
+                            cfg.playerStyle == PlayerStyle.bigCover ? 18 : 14,
+                        allowVideoFallback: true,
+                      );
+                    }
 
-              if (cfg.showVisualizer &&
-                  cfg.visualizerStyle == VisualizerStyle.circle) {
-                coverWidget = Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: VisualizerView(
-                    style: VisualizerStyle.circle,
-                    child: coverWidget,
+                    if (cfg.showVisualizer &&
+                        cfg.visualizerStyle == VisualizerStyle.circle) {
+                      coverWidget = Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: VisualizerView(
+                          style: VisualizerStyle.circle,
+                          child: coverWidget,
+                        ),
+                      );
+                    }
+
+                    return Center(child: coverWidget);
+                  },
+                )
+              else
+                // Clean open canvas so photo/video wallpaper fills the screen
+                const SizedBox.expand(),
+              if (_seekBadgeText != null)
+                Align(
+                  alignment: _seekBadgeForward
+                      ? const Alignment(0.62, 0.0)
+                      : const Alignment(-0.62, 0.0),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.68),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _seekBadgeForward
+                              ? Icons.forward_10_rounded
+                              : Icons.replay_10_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _seekBadgeText!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                );
-              }
-
-              return Center(child: coverWidget);
-            },
-          )
-        else
-          // Clean open canvas so photo/video wallpaper fills the screen
-          const SizedBox.expand(),
-
-        if (showNote)
-          Positioned(
-            left: 20,
-            right: 20,
-            bottom: 12,
-            child: _PlayerNoteOverlay(
-              note: cfg.playerNote,
-              radius: cfg.cornerRadius,
-              glass: cfg.glassPanels,
-              onClose: onCloseNote,
-              onEdit: onEditNote,
-            ),
+                ),
+              if (widget.showNote)
+                Positioned(
+                  left: 20,
+                  right: 20,
+                  bottom: 12,
+                  child: _PlayerNoteOverlay(
+                    note: cfg.playerNote,
+                    radius: cfg.cornerRadius,
+                    glass: cfg.glassPanels,
+                    onClose: widget.onCloseNote,
+                    onEdit: widget.onEditNote,
+                  ),
+                ),
+            ],
           ),
-      ],
+        );
+      },
+    );
+  }
+}
+
+class _SpeedPitchSheet extends ConsumerWidget {
+  const _SpeedPitchSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final handler = ref.read(audioHandlerProvider);
+    final speed = ref.watch(playbackSpeedProvider).value ?? 1.0;
+    final pitch = ref.watch(playbackPitchProvider).value ?? 1.0;
+    final scheme = Theme.of(context).colorScheme;
+
+    const presets = [
+      ('Обычный', 1.0, 1.0),
+      ('Slowed', 0.85, 0.85),
+      ('Ultra Slowed', 0.75, 0.75),
+      ('Sped Up', 1.20, 1.15),
+      ('1.25x', 1.25, 1.0),
+      ('1.5x', 1.50, 1.0),
+    ];
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'Скорость и тон',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: () => handler.setSpeedAndPitch(1.0, 1.0),
+                  icon: const Icon(Icons.restore_rounded, size: 18),
+                  label: const Text('Сбросить'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: presets.map((p) {
+                final (label, s, pt) = p;
+                final selected =
+                    (speed - s).abs() < 0.02 && (pitch - pt).abs() < 0.02;
+                return ChoiceChip(
+                  label: Text(label),
+                  selected: selected,
+                  onSelected: (_) => handler.setSpeedAndPitch(s, pt),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                const Expanded(child: Text('Скорость воспроизведения')),
+                Text(
+                  '${speed.toStringAsFixed(2)}x',
+                  style: TextStyle(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              value: speed.clamp(0.5, 2.0),
+              min: 0.5,
+              max: 2.0,
+              divisions: 30,
+              onChanged: (v) => handler.setSpeed(v),
+            ),
+            Row(
+              children: [
+                const Expanded(child: Text('Тон (Pitch)')),
+                Text(
+                  '${pitch.toStringAsFixed(2)}x',
+                  style: TextStyle(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              value: pitch.clamp(0.5, 1.5),
+              min: 0.5,
+              max: 1.5,
+              divisions: 20,
+              onChanged: (v) => handler.setPitch(v),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -10,6 +11,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../data/models/track.dart';
 import '../data/sources/metadata_reader.dart';
+import '../theme/theme_config.dart';
 
 abstract class AudioPlaybackEngine {
   Stream<Duration> get positionStream;
@@ -42,11 +44,13 @@ abstract class AudioPlaybackEngine {
   Future<void> setLoopMode(LoopMode mode);
   Future<void> setShuffleModeEnabled(bool enabled);
   Future<void> setVolume(double volume);
+  Future<void> setSpeed(double speed);
+  Future<void> setPitch(double pitch);
   Future<void> dispose();
 }
 
 class SinglePlayerEngine implements AudioPlaybackEngine {
-  SinglePlayerEngine() : _player = AudioPlayer() {
+  SinglePlayerEngine() : _player = AudioPlayer(handleInterruptions: false) {
     _sub = _player.androidAudioSessionIdStream.listen((sid) {
       if (sid != null && sid > 0) {
         _lastSid = sid;
@@ -169,6 +173,12 @@ class SinglePlayerEngine implements AudioPlaybackEngine {
   Future<void> setVolume(double volume) => _player.setVolume(volume);
 
   @override
+  Future<void> setSpeed(double speed) => _player.setSpeed(speed);
+
+  @override
+  Future<void> setPitch(double pitch) => _player.setPitch(pitch);
+
+  @override
   Future<void> dispose() async {
     await _sub?.cancel();
     await _sessionsCtrl.close();
@@ -179,8 +189,8 @@ class SinglePlayerEngine implements AudioPlaybackEngine {
 
 class CrossfadeEngine implements AudioPlaybackEngine {
   CrossfadeEngine({required this.crossfade})
-      : _playerA = AudioPlayer(),
-        _playerB = AudioPlayer() {
+      : _playerA = AudioPlayer(handleInterruptions: false),
+        _playerB = AudioPlayer(handleInterruptions: false) {
     _bindPlayers();
   }
 
@@ -199,6 +209,8 @@ class CrossfadeEngine implements AudioPlaybackEngine {
   LoopMode _loopMode = LoopMode.off;
   bool _shuffle = false;
   double _masterVolume = 1.0;
+  double _speed = 1.0;
+  double _pitch = 1.0;
 
   bool _fading = false;
   Timer? _fadeTimer;
@@ -332,6 +344,8 @@ class CrossfadeEngine implements AudioPlaybackEngine {
       AudioSource.uri(uri, tag: track.key),
       initialPosition: initialPos,
     );
+    await player.setSpeed(_speed);
+    await player.setPitch(_pitch);
   }
 
   void _cancelFade() {
@@ -522,6 +536,20 @@ class CrossfadeEngine implements AudioPlaybackEngine {
   }
 
   @override
+  Future<void> setSpeed(double speed) async {
+    _speed = speed.clamp(0.5, 2.0);
+    await _playerA.setSpeed(_speed);
+    await _playerB.setSpeed(_speed);
+  }
+
+  @override
+  Future<void> setPitch(double pitch) async {
+    _pitch = pitch.clamp(0.5, 1.5);
+    await _playerA.setPitch(_pitch);
+    await _playerB.setPitch(_pitch);
+  }
+
+  @override
   Future<void> dispose() async {
     _cancelFade();
     for (final s in _subs) {
@@ -573,6 +601,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final BehaviorSubject<List<int>> _sessionIdsSubject =
       BehaviorSubject.seeded(const []);
   final BehaviorSubject<int?> _activeSidSubject = BehaviorSubject.seeded(null);
+  final BehaviorSubject<double> _speedSubject = BehaviorSubject.seeded(1.0);
+  final BehaviorSubject<double> _pitchSubject = BehaviorSubject.seeded(1.0);
 
   Stream<List<Track>> get tracksQueueStream => _tracksSubject.stream;
   Stream<int> get currentTrackIndexStream => _indexSubject.stream;
@@ -589,6 +619,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Stream<RepeatModeX> get repeatStream => _repeatSubject.stream;
   Stream<List<int>> get sessionIdsStream => _sessionIdsSubject.stream;
   Stream<int?> get activeSessionIdStream => _activeSidSubject.stream;
+  Stream<double> get speedStream => _speedSubject.stream;
+  Stream<double> get pitchStream => _pitchSubject.stream;
 
   List<int> get currentSessionIds => _engine.currentSessionIds;
   int? get activeSessionId => _engine.activeSessionId;
@@ -604,6 +636,13 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   RepeatModeX get repeatMode => _repeatSubject.value;
   bool get isPlaying => _engine.playing;
   Duration get currentPosition => _engine.position;
+  double get playbackSpeed => _speedSubject.value;
+  double get playbackPitch => _pitchSubject.value;
+
+  String? _globalBgPath;
+  bool _useGlobalCustomBg = false;
+  int _themeSeedArgb = 0xFF00E5A3;
+  int _themeAccentArgb = 0xFF38BDF8;
 
   final List<StreamSubscription<dynamic>> _engineSubs = [];
   StreamSubscription<void>? _noisySub;
@@ -615,42 +654,72 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   int _queueRequestSeq = 0;
   bool _engineHasQueue = false;
   bool _explicitStopped = false;
+  bool _disposed = false;
 
   Future<void> _init() async {
-    final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.music());
-    _noisySub = session.becomingNoisyEventStream.listen((_) {
-      if (_engine.playing) {
-        unawaited(pause());
-      }
-    });
-    _interruptSub = session.interruptionEventStream.listen((event) {
-      if (event.begin) {
-        switch (event.type) {
-          case AudioInterruptionType.duck:
-            unawaited(_engine.setVolume(0.35));
-          case AudioInterruptionType.pause:
-          case AudioInterruptionType.unknown:
-            if (_engine.playing) {
-              _pausedByInterruption = true;
-              unawaited(pause());
-            }
-        }
-      } else {
-        switch (event.type) {
-          case AudioInterruptionType.duck:
-            unawaited(_engine.setVolume(1.0));
-          case AudioInterruptionType.pause:
-            if (_pausedByInterruption) {
-              _pausedByInterruption = false;
-              unawaited(play());
-            }
-          case AudioInterruptionType.unknown:
-            _pausedByInterruption = false;
-        }
-      }
-    });
     _bindEngine(_engine);
+    // Pre-warm default lockscreen artwork so MediaSession always gets a crisp image immediately
+    unawaited(_metadataReader.getDefaultArtPath(_themeSeedArgb, _themeAccentArgb));
+    try {
+      final session = await AudioSession.instance;
+      if (_disposed) return;
+      await session.configure(const AudioSessionConfiguration.music());
+      if (_disposed) return;
+      _noisySub = session.becomingNoisyEventStream.listen((_) {
+        if (!_disposed && _engine.playing) {
+          unawaited(pause());
+        }
+      });
+      _interruptSub = session.interruptionEventStream.listen((event) {
+        if (_disposed) return;
+        if (event.begin) {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              unawaited(_engine.setVolume(0.35));
+            case AudioInterruptionType.pause:
+            case AudioInterruptionType.unknown:
+              if (_engine.playing) {
+                _pausedByInterruption = true;
+                unawaited(pause());
+              }
+          }
+        } else {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              unawaited(_engine.setVolume(1.0));
+            case AudioInterruptionType.pause:
+              if (_pausedByInterruption) {
+                _pausedByInterruption = false;
+                unawaited(play());
+              }
+            case AudioInterruptionType.unknown:
+              _pausedByInterruption = false;
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  /// Syncs global wallpaper & theme colors from ThemeController so the lockscreen
+  /// notification immediately reflects user wallpaper/video or clean default art.
+  Future<void> syncThemeBackdrop({
+    String? globalBgPath,
+    required bool useGlobalCustomBg,
+    required int seedArgb,
+    required int accentArgb,
+  }) async {
+    final changed = _globalBgPath != globalBgPath ||
+        _useGlobalCustomBg != useGlobalCustomBg ||
+        _themeSeedArgb != seedArgb ||
+        _themeAccentArgb != accentArgb;
+    _globalBgPath = globalBgPath;
+    _useGlobalCustomBg = useGlobalCustomBg;
+    _themeSeedArgb = seedArgb;
+    _themeAccentArgb = accentArgb;
+    unawaited(_metadataReader.getDefaultArtPath(seedArgb, accentArgb));
+    if (changed && _indexSubject.value >= 0) {
+      await _updateMediaItemForIndex(_indexSubject.value);
+    }
   }
 
   void _bindEngine(AudioPlaybackEngine engine) {
@@ -719,6 +788,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       );
       _engineHasQueue = true;
       await _applyModesToEngine();
+      await _engine.setSpeed(_speedSubject.value);
+      await _engine.setPitch(_pitchSubject.value);
       if (wasPlaying) unawaited(_engine.play());
     }
   }
@@ -732,6 +803,30 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> setVolume(double volume) => _engine.setVolume(volume);
+
+  @override
+  Future<void> setSpeed(double speed) async {
+    final clamped = speed.clamp(0.5, 2.0);
+    _speedSubject.add(clamped);
+    await _engine.setSpeed(clamped);
+    _broadcastState();
+  }
+
+  Future<void> setPitch(double pitch) async {
+    final clamped = pitch.clamp(0.5, 1.5);
+    _pitchSubject.add(clamped);
+    await _engine.setPitch(clamped);
+  }
+
+  Future<void> setSpeedAndPitch(double speed, double pitch) async {
+    final clampedSpeed = speed.clamp(0.5, 2.0);
+    final clampedPitch = pitch.clamp(0.5, 1.5);
+    _speedSubject.add(clampedSpeed);
+    _pitchSubject.add(clampedPitch);
+    await _engine.setSpeed(clampedSpeed);
+    await _engine.setPitch(clampedPitch);
+    _broadcastState();
+  }
 
   bool _isSameTrackQueue(List<Track> next) {
     final cur = _tracksSubject.value;
@@ -806,6 +901,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _engineHasQueue = true;
 
     await _applyModesToEngine();
+    await _engine.setSpeed(_speedSubject.value);
+    await _engine.setPitch(_pitchSubject.value);
     if (reqId != _queueRequestSeq) return;
 
     if (autoPlay) {
@@ -857,17 +954,9 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     try {
       final track = currentTrack;
       final playing = _engine.playing;
-      String? coverPath = track?.overrideCoverPath;
-      if (track != null && coverPath == null) {
-        coverPath = _metadataReader.getCachedCoverSync(track.key) ??
-            await _metadataReader.getCoverPath(
-              track.key,
-              track.path,
-              uri: track.uri,
-              albumId: track.albumId,
-              album: track.rawAlbum,
-              folder: track.folder,
-            );
+      String? coverPath;
+      if (track != null) {
+        coverPath = await _resolveNotificationArtAsync(track);
       }
       final sig = '${track?.key}|${track?.title}|${track?.artist}|$playing|$coverPath';
       if (sig == _lastWidgetSignature) return;
@@ -887,9 +976,72 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } catch (_) {}
   }
 
+  String? _resolveCustomMediaSync(String? mediaPath) {
+    if (mediaPath == null || mediaPath.isEmpty) return null;
+    if (!File(mediaPath).existsSync()) return null;
+    if (ThemeConfig.isVideoPath(mediaPath)) {
+      return _metadataReader.getCachedVideoThumbSync(mediaPath);
+    }
+    return mediaPath;
+  }
+
+  Future<String?> _resolveCustomMediaAsync(String? mediaPath) async {
+    if (mediaPath == null || mediaPath.isEmpty) return null;
+    if (!File(mediaPath).existsSync()) return null;
+    if (ThemeConfig.isVideoPath(mediaPath)) {
+      return _metadataReader.getVideoThumbnailPath(mediaPath);
+    }
+    return mediaPath;
+  }
+
+  /// Resolves lockscreen & notification artwork strictly from:
+  /// 1) Per-track uploaded photo/video wallpaper
+  /// 2) Per-track manual cover override
+  /// 3) Global uploaded photo/video wallpaper
+  /// 4) Clean rendered OpenPlayer default background (never null, never stale MediaStore covers).
+  String? _resolveNotificationArtSync(Track t) {
+    final trackBg = _resolveCustomMediaSync(t.overrideBgPath);
+    if (trackBg != null) return trackBg;
+
+    final customCover = t.overrideCoverPath;
+    if (customCover != null &&
+        customCover.isNotEmpty &&
+        File(customCover).existsSync()) {
+      return customCover;
+    }
+
+    if (_useGlobalCustomBg) {
+      final globalBg = _resolveCustomMediaSync(_globalBgPath);
+      if (globalBg != null) return globalBg;
+    }
+
+    return _metadataReader.getCachedDefaultArtSync(
+      _themeSeedArgb,
+      _themeAccentArgb,
+    );
+  }
+
+  Future<String?> _resolveNotificationArtAsync(Track t) async {
+    final trackBg = await _resolveCustomMediaAsync(t.overrideBgPath);
+    if (trackBg != null) return trackBg;
+
+    final customCover = t.overrideCoverPath;
+    if (customCover != null &&
+        customCover.isNotEmpty &&
+        File(customCover).existsSync()) {
+      return customCover;
+    }
+
+    if (_useGlobalCustomBg) {
+      final globalBg = await _resolveCustomMediaAsync(_globalBgPath);
+      if (globalBg != null) return globalBg;
+    }
+
+    return _metadataReader.getDefaultArtPath(_themeSeedArgb, _themeAccentArgb);
+  }
+
   MediaItem _toMediaItemSync(Track t) {
-    final artPath =
-        t.overrideCoverPath ?? _metadataReader.getCachedCoverSync(t.key);
+    final artPath = _resolveNotificationArtSync(t);
     return MediaItem(
       id: t.key,
       title: t.title,
@@ -901,17 +1053,7 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<MediaItem> _toMediaItemWithCover(Track t) async {
-    String? artPath = t.overrideCoverPath;
-    artPath ??= _metadataReader.getCachedCoverSync(t.key) ??
-        await _metadataReader.getCoverPath(
-          t.key,
-          t.path,
-          uri: t.uri,
-          albumId: t.albumId,
-          album: t.rawAlbum,
-          folder: t.folder,
-        );
-
+    final artPath = await _resolveNotificationArtAsync(t);
     return MediaItem(
       id: t.key,
       title: t.title,
@@ -924,16 +1066,31 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> play() async {
+    final list = _tracksSubject.value;
+    if (list.isEmpty) return;
     _explicitStopped = false;
     _pausedByInterruption = false;
+    if (!_engineHasQueue) {
+      final idx = _indexSubject.value.clamp(0, list.length - 1);
+      await playQueue(
+        list,
+        initialIndex: idx,
+        initialPosition: _posSubject.value,
+        autoPlay: true,
+      );
+      return;
+    }
+    if (_engine.processingState == ProcessingState.completed) {
+      await _engine.seek(Duration.zero);
+    }
     unawaited(_engine.play());
-    _broadcastState();
+    _broadcastState(forcePlaying: true);
   }
 
   @override
   Future<void> pause() async {
     await _engine.pause();
-    _broadcastState();
+    _broadcastState(forcePlaying: false);
     unawaited(_savePlaybackState());
   }
 
@@ -959,8 +1116,13 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _engineHasQueue = false;
     await _engine.stop();
     await _savePlaybackState();
-    _broadcastState();
+    _broadcastState(forcePlaying: false);
     await super.stop();
+  }
+
+  @override
+  Future<void> onNotificationDeleted() async {
+    await stop();
   }
 
   @override
@@ -972,37 +1134,70 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> seek(Duration position) async {
+    _explicitStopped = false;
+    _pausedByInterruption = false;
     await _engine.seek(position);
-    _broadcastState();
+    if (!_engine.playing) {
+      unawaited(_engine.play());
+    }
+    _broadcastState(forcePlaying: true);
+  }
+
+  @override
+  Future<void> fastForward() async {
+    final dur = _engine.duration ?? currentTrack?.duration;
+    var target = _engine.position + const Duration(seconds: 10);
+    if (dur != null && target > dur) target = dur;
+    await seek(target);
+  }
+
+  @override
+  Future<void> rewind() async {
+    var target = _engine.position - const Duration(seconds: 10);
+    if (target < Duration.zero) target = Duration.zero;
+    await seek(target);
   }
 
   @override
   Future<void> skipToQueueItem(int index) async {
     if (index < 0 || index >= _tracksSubject.value.length) return;
+    _explicitStopped = false;
+    _pausedByInterruption = false;
     await _engine.seek(Duration.zero, index: index);
     if (!_engine.playing) {
       unawaited(_engine.play());
     }
+    _broadcastState(forcePlaying: true);
   }
 
   @override
   Future<void> skipToNext() async {
     final list = _tracksSubject.value;
     if (list.isEmpty) return;
+    _explicitStopped = false;
+    _pausedByInterruption = false;
     await _engine.seekToNext();
-    _broadcastState();
+    if (!_engine.playing) {
+      unawaited(_engine.play());
+    }
+    _broadcastState(forcePlaying: true);
   }
 
   @override
   Future<void> skipToPrevious() async {
     final list = _tracksSubject.value;
     if (list.isEmpty) return;
+    _explicitStopped = false;
+    _pausedByInterruption = false;
     if (_engine.position.inSeconds > 3) {
       await _engine.seek(Duration.zero);
     } else {
       await _engine.seekToPrevious();
     }
-    _broadcastState();
+    if (!_engine.playing) {
+      unawaited(_engine.play());
+    }
+    _broadcastState(forcePlaying: true);
   }
 
   Future<void> toggleShuffle() async {
@@ -1103,8 +1298,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } catch (_) {}
   }
 
-  void _broadcastState() {
-    final playing = _engine.playing;
+  void _broadcastState({bool? forcePlaying}) {
+    final playing = forcePlaying ?? _engine.playing;
     final hasTracks = _tracksSubject.value.isNotEmpty;
     var state = switch (_engine.processingState) {
       ProcessingState.idle => AudioProcessingState.idle,
@@ -1130,6 +1325,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           MediaAction.seek,
           MediaAction.seekForward,
           MediaAction.seekBackward,
+          MediaAction.fastForward,
+          MediaAction.rewind,
           MediaAction.play,
           MediaAction.pause,
           MediaAction.playPause,
@@ -1142,7 +1339,7 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         playing: playing,
         updatePosition: _engine.position,
         bufferedPosition: _engine.duration ?? Duration.zero,
-        speed: playing ? 1.0 : 0.0,
+        speed: playing ? _speedSubject.value : 0.0,
         queueIndex: _indexSubject.value >= 0 ? _indexSubject.value : null,
         shuffleMode: _shuffleSubject.value
             ? AudioServiceShuffleMode.all
@@ -1157,6 +1354,7 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> disposeHandler() async {
+    _disposed = true;
     await _noisySub?.cancel();
     await _interruptSub?.cancel();
     for (final s in _engineSubs) {
@@ -1171,6 +1369,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await _playingSubject.close();
     await _sessionIdsSubject.close();
     await _activeSidSubject.close();
+    await _speedSubject.close();
+    await _pitchSubject.close();
     await _engine.dispose();
   }
 }
