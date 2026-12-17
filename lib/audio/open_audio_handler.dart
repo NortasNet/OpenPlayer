@@ -126,10 +126,10 @@ class SinglePlayerEngine implements AudioPlaybackEngine {
 
   @override
   Future<void> seekToNext() async {
-    if (_player.loopMode == LoopMode.one) {
-      final indices = _player.effectiveIndices;
-      final cur = _player.currentIndex;
-      if (indices.isEmpty || cur == null) return;
+    final indices = _player.effectiveIndices;
+    final cur = _player.currentIndex;
+    if (indices.isEmpty || cur == null) return;
+    if (_player.loopMode == LoopMode.one || !_player.hasNext) {
       final pos = indices.indexOf(cur);
       final nextIdx = pos >= 0
           ? indices[(pos + 1) % indices.length]
@@ -142,10 +142,10 @@ class SinglePlayerEngine implements AudioPlaybackEngine {
 
   @override
   Future<void> seekToPrevious() async {
-    if (_player.loopMode == LoopMode.one) {
-      final indices = _player.effectiveIndices;
-      final cur = _player.currentIndex;
-      if (indices.isEmpty || cur == null) return;
+    final indices = _player.effectiveIndices;
+    final cur = _player.currentIndex;
+    if (indices.isEmpty || cur == null) return;
+    if (_player.loopMode == LoopMode.one || !_player.hasPrevious) {
       final pos = indices.indexOf(cur);
       final prevIdx = pos >= 0
           ? indices[(pos - 1 + indices.length) % indices.length]
@@ -606,6 +606,9 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Duration get currentPosition => _engine.position;
 
   final List<StreamSubscription<dynamic>> _engineSubs = [];
+  StreamSubscription<void>? _noisySub;
+  StreamSubscription<AudioInterruptionEvent>? _interruptSub;
+  bool _pausedByInterruption = false;
   DateTime _lastPersistedAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
   String? _lastWidgetSignature;
@@ -616,6 +619,37 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> _init() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    _noisySub = session.becomingNoisyEventStream.listen((_) {
+      if (_engine.playing) {
+        unawaited(pause());
+      }
+    });
+    _interruptSub = session.interruptionEventStream.listen((event) {
+      if (event.begin) {
+        switch (event.type) {
+          case AudioInterruptionType.duck:
+            unawaited(_engine.setVolume(0.35));
+          case AudioInterruptionType.pause:
+          case AudioInterruptionType.unknown:
+            if (_engine.playing) {
+              _pausedByInterruption = true;
+              unawaited(pause());
+            }
+        }
+      } else {
+        switch (event.type) {
+          case AudioInterruptionType.duck:
+            unawaited(_engine.setVolume(1.0));
+          case AudioInterruptionType.pause:
+            if (_pausedByInterruption) {
+              _pausedByInterruption = false;
+              unawaited(play());
+            }
+          case AudioInterruptionType.unknown:
+            _pausedByInterruption = false;
+        }
+      }
+    });
     _bindEngine(_engine);
   }
 
@@ -649,10 +683,14 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }));
 
     _engineSubs.add(engine.currentIndexStream.listen((idx) {
-      if (idx != null && idx >= 0 && idx < _tracksSubject.value.length) {
+      final list = _tracksSubject.value;
+      if (idx != null && idx >= 0 && idx < list.length) {
         _indexSubject.add(idx);
-        _updateMediaItemForIndex(idx);
-        _savePlaybackState();
+        // Push immediate track metadata so notification & lockscreen never hold previous cover
+        mediaItem.add(_toMediaItemSync(list[idx]));
+        _broadcastState();
+        unawaited(_updateMediaItemForIndex(idx));
+        unawaited(_savePlaybackState());
       }
     }));
   }
@@ -827,6 +865,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
               track.path,
               uri: track.uri,
               albumId: track.albumId,
+              album: track.rawAlbum,
+              folder: track.folder,
             );
       }
       final sig = '${track?.key}|${track?.title}|${track?.artist}|$playing|$coverPath';
@@ -868,6 +908,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           t.path,
           uri: t.uri,
           albumId: t.albumId,
+          album: t.rawAlbum,
+          folder: t.folder,
         );
 
     return MediaItem(
@@ -881,15 +923,34 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   @override
-  Future<void> play() {
+  Future<void> play() async {
     _explicitStopped = false;
-    return _engine.play();
+    _pausedByInterruption = false;
+    unawaited(_engine.play());
+    _broadcastState();
   }
 
   @override
   Future<void> pause() async {
     await _engine.pause();
-    await _savePlaybackState();
+    _broadcastState();
+    unawaited(_savePlaybackState());
+  }
+
+  @override
+  Future<void> click([MediaButton button = MediaButton.media]) async {
+    switch (button) {
+      case MediaButton.media:
+        if (_engine.playing) {
+          await pause();
+        } else {
+          await play();
+        }
+      case MediaButton.next:
+        await skipToNext();
+      case MediaButton.previous:
+        await skipToPrevious();
+    }
   }
 
   @override
@@ -929,15 +990,19 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final list = _tracksSubject.value;
     if (list.isEmpty) return;
     await _engine.seekToNext();
+    _broadcastState();
   }
 
   @override
   Future<void> skipToPrevious() async {
+    final list = _tracksSubject.value;
+    if (list.isEmpty) return;
     if (_engine.position.inSeconds > 3) {
       await _engine.seek(Duration.zero);
     } else {
       await _engine.seekToPrevious();
     }
+    _broadcastState();
   }
 
   Future<void> toggleShuffle() async {
@@ -1092,6 +1157,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> disposeHandler() async {
+    await _noisySub?.cancel();
+    await _interruptSub?.cancel();
     for (final s in _engineSubs) {
       await s.cancel();
     }

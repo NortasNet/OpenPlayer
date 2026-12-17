@@ -418,6 +418,32 @@ class AppearanceEditorScreen extends ConsumerWidget {
                   onChanged: (v) =>
                       update(cfg.copyWith(hideCoverWhenWallpaper: v)),
                 ),
+                const SizedBox(height: 10),
+                Text(
+                  'Если у трека нет обложки',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: NoCoverStyle.values.map((st) {
+                    final label = switch (st) {
+                      NoCoverStyle.wallpaperOrGradient => 'Обои / Градиент',
+                      NoCoverStyle.gradient => 'Градиент',
+                      NoCoverStyle.solid => 'Монотонный',
+                      NoCoverStyle.icon => 'Нота',
+                    };
+                    return ChoiceChip(
+                      label: Text(label),
+                      selected: cfg.noCoverStyle == st,
+                      onSelected: (_) =>
+                          update(cfg.copyWith(noCoverStyle: st)),
+                    );
+                  }).toList(),
+                ),
 
                 const SizedBox(height: 18),
                 _SectionTitle('Интерфейс и анимации'),

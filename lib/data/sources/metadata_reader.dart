@@ -16,11 +16,11 @@ class MetadataReaderService {
   Future<Directory> _ensureCoversDir() async {
     if (_coversDir != null) return _coversDir!;
     final dir = await getApplicationSupportDirectory();
-    final covers = Directory(p.join(dir.path, 'covers_cache_v3'));
+    final covers = Directory(p.join(dir.path, 'covers_cache_v4'));
     if (!await covers.exists()) {
       await covers.create(recursive: true);
-      // Clean up legacy caches with stale .none markers
-      for (final legacy in const ['covers_cache', 'covers_cache_v2']) {
+      // Clean up legacy caches (including v3 which could cache shared folder album thumbnails)
+      for (final legacy in const ['covers_cache', 'covers_cache_v2', 'covers_cache_v3']) {
         final oldDir = Directory(p.join(dir.path, legacy));
         if (await oldDir.exists()) {
           oldDir.delete(recursive: true).catchError((_) => oldDir);
@@ -54,6 +54,8 @@ class MetadataReaderService {
     String filePath, {
     String uri = '',
     int albumId = 0,
+    String album = '',
+    String folder = '',
   }) {
     if (_lruCache.containsKey(trackKey)) {
       return Future.value(getCachedCoverSync(trackKey));
@@ -76,6 +78,8 @@ class MetadataReaderService {
                 'uri': uri,
                 'path': filePath,
                 'albumId': albumId,
+                'album': album,
+                'folder': folder,
                 'destPath': cached.path,
               },
             );

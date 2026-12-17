@@ -643,6 +643,7 @@ class _SongCanvasView extends StatelessWidget {
                   borderRadius: cfg.cornerRadius,
                   shape: cfg.coverShape,
                   elevation: 8,
+                  allowVideoFallback: true,
                 );
               } else {
                 coverWidget = CoverArt(
@@ -651,6 +652,7 @@ class _SongCanvasView extends StatelessWidget {
                   borderRadius: cfg.cornerRadius + 4,
                   shape: cfg.coverShape,
                   elevation: cfg.playerStyle == PlayerStyle.bigCover ? 18 : 14,
+                  allowVideoFallback: true,
                 );
               }
 

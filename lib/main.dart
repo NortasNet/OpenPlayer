@@ -17,11 +17,11 @@ Future<void> main() async {
   final audioHandler = await AudioService.init<OpenAudioHandler>(
     builder: () => OpenAudioHandler(metadataReader),
     config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.openplayer.app.audio',
+      androidNotificationChannelId: 'com.openplayer.app.media',
       androidNotificationChannelName: 'OpenPlayer',
       androidNotificationChannelDescription: 'Управление воспроизведением музыки',
       androidNotificationIcon: 'drawable/ic_notification',
-      androidNotificationOngoing: false,
+      androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
       androidNotificationClickStartsActivity: true,
       androidResumeOnClick: true,

@@ -8,6 +8,7 @@ import '../core/providers.dart';
 import '../data/models/track.dart';
 import '../theme/theme_config.dart';
 import '../theme/theme_controller.dart';
+import 'cover_art.dart';
 
 bool hasActiveCustomWallpaper(ThemeConfig config, Track? track) {
   final trackBg = track?.overrideBgPath;
@@ -98,7 +99,7 @@ class _BlurredBackgroundState extends ConsumerState<BlurredBackground> {
 
     final reader = ref.read(metadataReaderProvider);
     final sync = reader.getCachedCoverSync(t.key);
-    if (sync != null) {
+    if (sync != null && File(sync).existsSync()) {
       setState(() {
         _resolvedCoverPath = sync;
         _coverTrackKey = t.key;
@@ -106,15 +107,27 @@ class _BlurredBackgroundState extends ConsumerState<BlurredBackground> {
       return;
     }
 
+    // Clear previous track's cover synchronously before async lookup so it never bleeds over
+    final hadOld = _resolvedCoverPath != null;
+    _resolvedCoverPath = null;
     _coverTrackKey = t.key;
+    if (hadOld && mounted) {
+      setState(() {});
+    }
+
     final path = await reader.getCoverPath(
       t.key,
       t.path,
       uri: t.uri,
       albumId: t.albumId,
+      album: t.rawAlbum,
+      folder: t.folder,
     );
     if (!mounted || widget.track?.key != t.key) return;
-    setState(() => _resolvedCoverPath = path);
+    final valid = (path != null && File(path).existsSync()) ? path : null;
+    if (valid != _resolvedCoverPath) {
+      setState(() => _resolvedCoverPath = valid);
+    }
   }
 
   bool _hasTrackOverrideMedia() {
@@ -238,8 +251,32 @@ class _BlurredBackgroundState extends ConsumerState<BlurredBackground> {
               : null;
           if (cover != null && File(cover).existsSync()) {
             bgLayer = _photoLayer(File(cover), BoxFit.cover, cfg.blur);
+          } else if (cfg.noCoverStyle == NoCoverStyle.solid) {
+            bgLayer = ColoredBox(
+              color: Color.alphaBlend(
+                scheme.primary.withValues(alpha: 0.08),
+                scheme.surface,
+              ),
+            );
+          } else if (cfg.noCoverStyle == NoCoverStyle.gradient ||
+              cfg.noCoverStyle == NoCoverStyle.wallpaperOrGradient) {
+            final palette = trackFallbackGradientColors(widget.track, scheme);
+            bgLayer = DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    palette[0].withValues(alpha: 0.72),
+                    palette[1].withValues(alpha: 0.85),
+                    scheme.surface,
+                  ],
+                  stops: const [0.0, 0.52, 1.0],
+                ),
+              ),
+            );
           } else {
-            // Deep obsidian + subtle accent glow (Yandex/Spotify aesthetic) instead of flat blue
+            // Deep obsidian + subtle accent glow
             bgLayer = DecoratedBox(
               decoration: BoxDecoration(
                 gradient: RadialGradient(

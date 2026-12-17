@@ -41,9 +41,11 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
                 val uriStr = call.argument<String>("uri") ?: ""
                 val path = call.argument<String>("path") ?: ""
                 val albumId = call.argument<Number>("albumId")?.toLong() ?: 0L
+                val album = call.argument<String>("album") ?: ""
+                val folder = call.argument<String>("folder") ?: ""
                 val destPath = call.argument<String>("destPath") ?: ""
                 executor.execute {
-                    val ok = extractCoverToFile(uriStr, path, albumId, destPath)
+                    val ok = extractCoverToFile(uriStr, path, albumId, album, folder, destPath)
                     mainHandler.post { result.success(ok) }
                 }
             }
@@ -355,45 +357,65 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
         }
     }
 
+    private fun isGenericFolderAlbum(album: String, folder: String): Boolean {
+        val clean = album.trim().lowercase()
+        if (clean.isEmpty() || clean == "<unknown>" || clean == "unknown" || clean == "неизвестный альбом") {
+            return true
+        }
+        val folderName = File(folder).name.trim().lowercase()
+        if (folderName.isNotEmpty() && clean == folderName) {
+            return true
+        }
+        val genericNames = setOf(
+            "download",
+            "downloads",
+            "music",
+            "audio",
+            "telegram",
+            "telegram audio",
+            "telegram documents",
+            "vk",
+            "vk music",
+            "whatsapp audio",
+            "recordings",
+            "sound",
+            "sounds",
+            "media",
+            "dcim",
+            "documents",
+            "ringtones",
+            "notifications",
+            "podcasts",
+            "0",
+        )
+        return clean in genericNames
+    }
+
     private fun extractCoverToFile(
         uriStr: String,
         path: String,
         albumId: Long,
+        album: String,
+        folder: String,
         destPath: String,
     ): Boolean {
         if (destPath.isEmpty()) return false
         val destFile = File(destPath)
         destFile.parentFile?.mkdirs()
 
-        // 1. MediaMetadataRetriever (FileDescriptor -> ContentUri -> Raw Path)
+        // 1. MediaMetadataRetriever (FileDescriptor -> ContentUri -> Raw Path) — track-specific
         val mmrBytes = extractViaRetriever(uriStr, path)
         if (mmrBytes != null && writeImageBytes(destFile, mmrBytes)) {
             return true
         }
 
-        // 2. Direct binary ID3v2 / FLAC / MP4 embedded cover parser via ContentResolver stream
+        // 2. Direct binary ID3v2 / FLAC / MP4 embedded cover parser — track-specific
         val directBytes = extractEmbeddedArtDirectly(uriStr, path)
         if (directBytes != null && writeImageBytes(destFile, directBytes)) {
             return true
         }
 
-        // 3. Android 10+ MediaStore ALBUM thumbnail (most reliable on ColorOS / Realme / Xiaomi / Samsung)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && albumId > 0) {
-            try {
-                val albumUri = ContentUris.withAppendedId(
-                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
-                    albumId,
-                )
-                val bmp = context.contentResolver.loadThumbnail(albumUri, Size(600, 600), null)
-                FileOutputStream(destFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                }
-                bmp.recycle()
-                if (destFile.exists() && destFile.length() > 32) return true
-            } catch (_: Exception) {}
-        }
-
-        // 4. Android 10+ MediaStore AUDIO item thumbnail
+        // 3. Android 10+ MediaStore AUDIO item thumbnail — track-specific (never bleeds from other songs!)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uriStr.isNotEmpty()) {
             try {
                 val bmp = context.contentResolver.loadThumbnail(
@@ -409,8 +431,26 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
             } catch (_: Exception) {}
         }
 
-        // 5. Legacy MediaStore album art URI
-        if (albumId > 0) {
+        // 4. MediaStore ALBUM thumbnail — ONLY for real album tags (skip generic Download/Music/folder albums
+        //    so a coverless track never inherits a completely different song's cover from the same folder).
+        val allowAlbumFallback = albumId > 0 && !isGenericFolderAlbum(album, folder)
+        if (allowAlbumFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val albumUri = ContentUris.withAppendedId(
+                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
+                    albumId,
+                )
+                val bmp = context.contentResolver.loadThumbnail(albumUri, Size(600, 600), null)
+                FileOutputStream(destFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                bmp.recycle()
+                if (destFile.exists() && destFile.length() > 32) return true
+            } catch (_: Exception) {}
+        }
+
+        // 5. Legacy MediaStore album art URI (also gated to real album tags)
+        if (allowAlbumFallback) {
             try {
                 val artUri = ContentUris.withAppendedId(
                     Uri.parse("content://media/external/audio/albumart"),

@@ -116,6 +116,8 @@ class ThemeController extends Notifier<ThemeState> {
           track.path,
           uri: track.uri,
           albumId: track.albumId,
+          album: track.rawAlbum,
+          folder: track.folder,
         );
 
     if (state.config.colorSource != ColorSource.cover) return;

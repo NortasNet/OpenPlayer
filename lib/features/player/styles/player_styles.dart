@@ -124,6 +124,7 @@ class _VinylCoverWidgetState extends State<VinylCoverWidget>
               size: innerArt,
               shape: CoverShape.circle,
               heroTag: widget.heroTag,
+              allowVideoFallback: true,
             ),
             // Center spindle hole
             Container(

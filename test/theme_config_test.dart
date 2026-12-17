@@ -30,6 +30,7 @@ void main() {
         visualizerStyle: VisualizerStyle.wave,
         playerNote: 'Night Drive',
         hideCoverWhenWallpaper: false,
+        noCoverStyle: NoCoverStyle.solid,
       );
 
       final jsonStr = original.toJsonString();

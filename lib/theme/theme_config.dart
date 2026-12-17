@@ -23,6 +23,8 @@ enum NavStyle { tabs, bottomBar }
 
 enum VisualizerStyle { bars, wave, circle }
 
+enum NoCoverStyle { wallpaperOrGradient, gradient, solid, icon }
+
 @immutable
 class ThemeConfig {
   const ThemeConfig({
@@ -50,6 +52,7 @@ class ThemeConfig {
     this.visualizerStyle = VisualizerStyle.bars,
     this.playerNote = '',
     this.hideCoverWhenWallpaper = true,
+    this.noCoverStyle = NoCoverStyle.wallpaperOrGradient,
   });
 
   static const List<String> availableFonts = [
@@ -85,6 +88,7 @@ class ThemeConfig {
   final VisualizerStyle visualizerStyle;
   final String playerNote;
   final bool hideCoverWhenWallpaper;
+  final NoCoverStyle noCoverStyle;
 
   BoxFit get boxFit => toBoxFit(bgFit);
 
@@ -150,6 +154,7 @@ class ThemeConfig {
     VisualizerStyle? visualizerStyle,
     String? playerNote,
     bool? hideCoverWhenWallpaper,
+    NoCoverStyle? noCoverStyle,
   }) {
     return ThemeConfig(
       mode: mode ?? this.mode,
@@ -179,6 +184,7 @@ class ThemeConfig {
       playerNote: playerNote ?? this.playerNote,
       hideCoverWhenWallpaper:
           hideCoverWhenWallpaper ?? this.hideCoverWhenWallpaper,
+      noCoverStyle: noCoverStyle ?? this.noCoverStyle,
     );
   }
 
@@ -209,6 +215,7 @@ class ThemeConfig {
       'visualizerStyle': visualizerStyle.name,
       'playerNote': playerNote,
       'hideCoverWhenWallpaper': hideCoverWhenWallpaper,
+      'noCoverStyle': noCoverStyle.name,
     };
   }
 
@@ -283,6 +290,11 @@ class ThemeConfig {
       hideCoverWhenWallpaper: map['hideCoverWhenWallpaper'] is bool
           ? map['hideCoverWhenWallpaper'] as bool
           : def.hideCoverWhenWallpaper,
+      noCoverStyle: enumVal(
+        NoCoverStyle.values,
+        map['noCoverStyle'],
+        def.noCoverStyle,
+      ),
     );
   }
 
@@ -327,7 +339,8 @@ class ThemeConfig {
           showVisualizer == other.showVisualizer &&
           visualizerStyle == other.visualizerStyle &&
           playerNote == other.playerNote &&
-          hideCoverWhenWallpaper == other.hideCoverWhenWallpaper;
+          hideCoverWhenWallpaper == other.hideCoverWhenWallpaper &&
+          noCoverStyle == other.noCoverStyle;
 
   @override
   int get hashCode => Object.hashAll([
@@ -355,5 +368,6 @@ class ThemeConfig {
         visualizerStyle,
         playerNote,
         hideCoverWhenWallpaper,
+        noCoverStyle,
       ]);
 }
