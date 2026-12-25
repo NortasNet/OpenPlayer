@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -1004,7 +1005,7 @@ class _SpeedPitchSheet extends ConsumerWidget {
   }
 }
 
-class _InlineQueueView extends StatelessWidget {
+class _InlineQueueView extends StatefulWidget {
   const _InlineQueueView({
     required this.queue,
     required this.currentIdx,
@@ -1018,9 +1019,61 @@ class _InlineQueueView extends StatelessWidget {
   final ValueChanged<int> onSelectTrack;
 
   @override
+  State<_InlineQueueView> createState() => _InlineQueueViewState();
+}
+
+class _InlineQueueViewState extends State<_InlineQueueView> {
+  static const double _itemExtent = 64.0;
+  late final ScrollController _scrollCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialEstimate =
+        (widget.currentIdx * _itemExtent - 140.0).clamp(0.0, double.infinity);
+    _scrollCtrl = ScrollController(initialScrollOffset: initialEstimate);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToCurrent(animate: false);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _InlineQueueView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.currentIdx != oldWidget.currentIdx ||
+        widget.queue.length != oldWidget.queue.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToCurrent(animate: oldWidget.queue.length == widget.queue.length);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToCurrent({required bool animate}) {
+    if (!mounted || !_scrollCtrl.hasClients || widget.queue.isEmpty) return;
+    final viewport = _scrollCtrl.position.viewportDimension;
+    final target = (widget.currentIdx * _itemExtent - viewport * 0.34)
+        .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+    if (animate) {
+      _scrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scrollCtrl.jumpTo(target);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (queue.isEmpty) {
+    if (widget.queue.isEmpty) {
       return const Center(child: Text('Очередь пуста'));
     }
 
@@ -1028,7 +1081,7 @@ class _InlineQueueView extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(14, 8, 14, 8),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow
-            .withValues(alpha: glass ? 0.56 : 0.88),
+            .withValues(alpha: widget.glass ? 0.56 : 0.88),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
       ),
@@ -1036,7 +1089,7 @@ class _InlineQueueView extends StatelessWidget {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 6),
             child: Row(
               children: [
                 Text(
@@ -1048,11 +1101,17 @@ class _InlineQueueView extends StatelessWidget {
                 ),
                 const Spacer(),
                 Text(
-                  '${currentIdx + 1} / ${queue.length}',
+                  '${widget.currentIdx + 1} / ${widget.queue.length}',
                   style: Theme.of(context)
                       .textTheme
                       .labelMedium
                       ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.my_location_rounded, size: 19),
+                  tooltip: 'К текущему треку',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => _scrollToCurrent(animate: true),
                 ),
               ],
             ),
@@ -1060,13 +1119,17 @@ class _InlineQueueView extends StatelessWidget {
           Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
           Expanded(
             child: ListView.builder(
+              controller: _scrollCtrl,
+              itemExtent: _itemExtent,
               padding: const EdgeInsets.symmetric(vertical: 4),
-              itemCount: queue.length,
+              itemCount: widget.queue.length,
               itemBuilder: (_, idx) {
-                final item = queue[idx];
-                final active = idx == currentIdx;
+                final item = widget.queue[idx];
+                final active = idx == widget.currentIdx;
                 return ListTile(
                   dense: true,
+                  selected: active,
+                  selectedTileColor: scheme.primary.withValues(alpha: 0.10),
                   leading: CoverArt(
                     track: item,
                     size: 42,
@@ -1093,7 +1156,7 @@ class _InlineQueueView extends StatelessWidget {
                           size: 20,
                         )
                       : null,
-                  onTap: () => onSelectTrack(idx),
+                  onTap: () => widget.onSelectTrack(idx),
                 );
               },
             ),
@@ -1127,10 +1190,15 @@ class _InlineLyricsView extends ConsumerStatefulWidget {
 
 class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
   final ScrollController _scrollCtrl = ScrollController();
+  List<GlobalKey> _lineKeys = const [];
   LyricsResult? _result;
   bool _loading = true;
   bool _downloading = false;
   bool _showSyncBar = false;
+  bool _editButtonVisible = false;
+  bool _userScrolling = false;
+  bool _isPointerDown = false;
+  bool _initialScrollPending = true;
   String? _loadedKey;
   String? _loadedOverride;
   int _lastActiveLine = -1;
@@ -1140,6 +1208,8 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
   DateTime _anchorAt = DateTime.now();
   Timer? _syncTicker;
   Timer? _syncSaveDebounce;
+  Timer? _editHideTimer;
+  Timer? _resumeAutoScrollTimer;
 
   @override
   void initState() {
@@ -1170,8 +1240,45 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
   void dispose() {
     _syncTicker?.cancel();
     _syncSaveDebounce?.cancel();
+    _editHideTimer?.cancel();
+    _resumeAutoScrollTimer?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _rebuildLineKeys(int count) {
+    _lineKeys = List<GlobalKey>.generate(count, (_) => GlobalKey());
+  }
+
+  void _onLyricsPointerDown() {
+    _isPointerDown = true;
+    _editHideTimer?.cancel();
+    if (!_editButtonVisible) {
+      setState(() => _editButtonVisible = true);
+    }
+  }
+
+  void _onLyricsPointerUp() {
+    _isPointerDown = false;
+    _editHideTimer?.cancel();
+    _editHideTimer = Timer(const Duration(milliseconds: 2400), () {
+      if (mounted && !_isPointerDown && _editButtonVisible) {
+        setState(() => _editButtonVisible = false);
+      }
+    });
+  }
+
+  void _onUserDragScroll() {
+    if (!_userScrolling) {
+      setState(() => _userScrolling = true);
+    }
+    _resumeAutoScrollTimer?.cancel();
+    _resumeAutoScrollTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _userScrolling) {
+        setState(() => _userScrolling = false);
+        _scrollToLine(_lastActiveLine, animate: true);
+      }
+    });
   }
 
   void _updateTicker() {
@@ -1204,6 +1311,9 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
       _loadedKey = track.key;
       _loadedOverride = track.overrideLyrics;
       _lastActiveLine = -1;
+      _userScrolling = false;
+      _initialScrollPending = true;
+      _lineKeys = const [];
     });
     final allowLrclib = ref.read(lrclibEnabledProvider);
     final res = await ref
@@ -1215,6 +1325,7 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
     if (res.source == LyricsSourceKind.lrclib && res.raw.trim().isNotEmpty) {
       _loadedOverride = res.raw;
       unawaited(_persistLyrics(track, res.raw));
+      _rebuildLineKeys(res.parsed.lines.length);
       setState(() {
         _result = LyricsResult(
           raw: res.raw,
@@ -1224,6 +1335,7 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
         _loading = false;
       });
     } else {
+      _rebuildLineKeys(res.parsed.lines.length);
       setState(() {
         _result = res;
         _loading = false;
@@ -1255,6 +1367,7 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
       if (!mounted || _loadedKey != track.key) return;
 
       final parsed = LrcParser.parse(fetched.raw);
+      _rebuildLineKeys(parsed.lines.length);
       setState(() {
         _result = LyricsResult(
           raw: fetched.raw,
@@ -1262,6 +1375,8 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
           source: LyricsSourceKind.manual,
         );
         _lastActiveLine = -1;
+        _userScrolling = false;
+        _initialScrollPending = true;
       });
       _updateTicker();
 
@@ -1296,6 +1411,9 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
       tempoScale: nextScale,
     );
     final nextParsed = LrcParser.parse(updatedRaw);
+    if (_lineKeys.length != nextParsed.lines.length) {
+      _rebuildLineKeys(nextParsed.lines.length);
+    }
     _loadedOverride = updatedRaw;
     setState(() {
       _result = LyricsResult(
@@ -1312,15 +1430,16 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
     });
   }
 
-  void _scrollToLine(int idx) {
-    if (idx < 0 || !_scrollCtrl.hasClients) return;
-    final targetOffset = (idx * 44.0 - 110).clamp(
-      0.0,
-      _scrollCtrl.position.maxScrollExtent,
-    );
-    _scrollCtrl.animateTo(
-      targetOffset,
-      duration: LrcParser.scrollDurationForSpeed(widget.playbackSpeed),
+  void _scrollToLine(int idx, {required bool animate}) {
+    if (!mounted || idx < 0 || idx >= _lineKeys.length) return;
+    final ctx = _lineKeys[idx].currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.36,
+      duration: animate
+          ? LrcParser.scrollDurationForSpeed(widget.playbackSpeed)
+          : Duration.zero,
       curve: Curves.easeOutCubic,
     );
   }
@@ -1346,9 +1465,14 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
         (parsed.offsetMs != 0 || (parsed.tempoScale - 1.0).abs() >= 0.005);
 
     if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
+      final wasInitial = _initialScrollPending;
       _lastActiveLine = activeIdx;
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => _scrollToLine(activeIdx));
+      _initialScrollPending = false;
+      if (!_userScrolling) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _scrollToLine(activeIdx, animate: !wasInitial),
+        );
+      }
     }
 
     return Container(
@@ -1506,68 +1630,173 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                           ),
                         ),
                       )
-                    : Stack(
-                        children: [
-                          ListView.builder(
-                            controller: _scrollCtrl,
-                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 64),
-                            itemCount: parsed.lines.length,
-                            itemBuilder: (_, idx) {
-                              final line = parsed.lines[idx];
-                              final isActive = idx == activeIdx;
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: line.time == null
-                                    ? null
-                                    : () => ref
-                                        .read(audioHandlerProvider)
-                                        .seek(line.time!),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 8,
-                                    horizontal: 6,
+                    : Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (_) => _onLyricsPointerDown(),
+                        onPointerUp: (_) => _onLyricsPointerUp(),
+                        onPointerCancel: (_) => _onLyricsPointerUp(),
+                        child: Stack(
+                          children: [
+                            NotificationListener<UserScrollNotification>(
+                              onNotification: (n) {
+                                if (parsed.isSynced &&
+                                    n.direction != ScrollDirection.idle) {
+                                  _onUserDragScroll();
+                                }
+                                return false;
+                              },
+                              child: ShaderMask(
+                                shaderCallback: (bounds) =>
+                                    const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.transparent,
+                                    Colors.white,
+                                    Colors.white,
+                                    Colors.transparent,
+                                  ],
+                                  stops: [0.0, 0.06, 0.92, 1.0],
+                                ).createShader(bounds),
+                                blendMode: BlendMode.dstIn,
+                                child: SingleChildScrollView(
+                                  controller: _scrollCtrl,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    28,
+                                    20,
+                                    160,
                                   ),
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: speedAnimDur,
-                                    curve: Curves.easeOutCubic,
-                                    textAlign: TextAlign.center,
-                                    style: (Theme.of(context)
-                                                .textTheme
-                                                .titleMedium ??
-                                            const TextStyle(fontSize: 16))
-                                        .copyWith(
-                                      height: 1.35,
-                                      fontSize: isActive ? 18 : 16,
-                                      fontWeight: isActive
-                                          ? FontWeight.w800
-                                          : FontWeight.w500,
-                                      color: parsed.isSynced
-                                          ? (isActive
-                                              ? scheme.primary
-                                              : scheme.onSurface
-                                                  .withValues(alpha: 0.48))
-                                          : scheme.onSurface,
-                                    ),
-                                    child: Text(
-                                      line.text,
-                                      textAlign: TextAlign.center,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: List.generate(
+                                      parsed.lines.length,
+                                      (idx) {
+                                        final line = parsed.lines[idx];
+                                        final isActive = idx == activeIdx;
+                                        return InkWell(
+                                          key: idx < _lineKeys.length
+                                              ? _lineKeys[idx]
+                                              : null,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          onTap: line.time == null
+                                              ? null
+                                              : () {
+                                                  _resumeAutoScrollTimer
+                                                      ?.cancel();
+                                                  if (_userScrolling) {
+                                                    setState(
+                                                      () =>
+                                                          _userScrolling = false,
+                                                    );
+                                                  }
+                                                  ref
+                                                      .read(
+                                                        audioHandlerProvider,
+                                                      )
+                                                      .seek(line.time!);
+                                                },
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 9,
+                                              horizontal: 6,
+                                            ),
+                                            child: AnimatedDefaultTextStyle(
+                                              duration: speedAnimDur,
+                                              curve: Curves.easeOutCubic,
+                                              textAlign: TextAlign.center,
+                                              style: (Theme.of(context)
+                                                          .textTheme
+                                                          .titleMedium ??
+                                                      const TextStyle(
+                                                        fontSize: 16,
+                                                      ))
+                                                  .copyWith(
+                                                height: 1.38,
+                                                fontSize: isActive ? 18.5 : 16,
+                                                fontWeight: isActive
+                                                    ? FontWeight.w800
+                                                    : FontWeight.w500,
+                                                color: parsed.isSynced
+                                                    ? (isActive
+                                                        ? scheme.primary
+                                                        : scheme.onSurface
+                                                            .withValues(
+                                                              alpha: 0.45,
+                                                            ))
+                                                    : scheme.onSurface,
+                                              ),
+                                              child: Text(
+                                                line.text,
+                                                textAlign: TextAlign.center,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          ),
-                          Positioned(
-                            right: 12,
-                            bottom: 12,
-                            child: FilledButton.tonalIcon(
-                              onPressed: () =>
-                                  _editLyricsDialog(context, widget.track),
-                              icon: const Icon(Icons.edit_rounded, size: 16),
-                              label: const Text('Редактировать'),
+                              ),
                             ),
-                          ),
-                        ],
+                            if (_userScrolling &&
+                                parsed.isSynced &&
+                                activeIdx >= 0)
+                              Positioned(
+                                left: 12,
+                                bottom: 12,
+                                child: FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: scheme.surfaceContainerHigh
+                                        .withValues(alpha: 0.85),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () {
+                                    _resumeAutoScrollTimer?.cancel();
+                                    setState(() => _userScrolling = false);
+                                    _scrollToLine(activeIdx, animate: true);
+                                  },
+                                  icon: const Icon(
+                                    Icons.my_location_rounded,
+                                    size: 15,
+                                  ),
+                                  label: const Text('К текущей'),
+                                ),
+                              ),
+                            Positioned(
+                              right: 12,
+                              bottom: 12,
+                              child: AnimatedOpacity(
+                                opacity: _editButtonVisible ? 1.0 : 0.0,
+                                duration: Duration(
+                                  milliseconds: _editButtonVisible ? 160 : 450,
+                                ),
+                                curve: Curves.easeOutCubic,
+                                child: IgnorePointer(
+                                  ignoring: !_editButtonVisible,
+                                  child: FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: scheme
+                                          .surfaceContainerHigh
+                                          .withValues(alpha: 0.78),
+                                    ),
+                                    onPressed: () => _editLyricsDialog(
+                                      context,
+                                      widget.track,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.edit_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Редактировать'),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
           ),
         ],

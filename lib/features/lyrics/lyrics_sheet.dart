@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/providers.dart';
@@ -27,15 +28,19 @@ class _LyricsSheet extends ConsumerStatefulWidget {
 
 class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
   final ScrollController _scrollCtrl = ScrollController();
+  List<GlobalKey> _lineKeys = const [];
   LyricsResult? _result;
   bool _loading = true;
   bool _downloading = false;
+  bool _userScrolling = false;
+  bool _initialScrollPending = true;
   String? _loadedKey;
   int _lastActiveLine = -1;
 
   Duration _anchorPos = Duration.zero;
   DateTime _anchorAt = DateTime.now();
   Timer? _syncTicker;
+  Timer? _resumeAutoScrollTimer;
 
   @override
   void initState() {
@@ -46,8 +51,13 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
   @override
   void dispose() {
     _syncTicker?.cancel();
+    _resumeAutoScrollTimer?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _rebuildLineKeys(int count) {
+    _lineKeys = List<GlobalKey>.generate(count, (_) => GlobalKey());
   }
 
   void _updateTicker(bool playing) {
@@ -79,12 +89,16 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
       _loading = true;
       _loadedKey = track.key;
       _lastActiveLine = -1;
+      _userScrolling = false;
+      _initialScrollPending = true;
+      _lineKeys = const [];
     });
     final allowLrclib = ref.read(lrclibEnabledProvider);
     final res = await ref
         .read(lyricsServiceProvider)
         .loadLyrics(track, allowLrclib: allowLrclib);
     if (!mounted || _loadedKey != track.key) return;
+    _rebuildLineKeys(res.parsed.lines.length);
     if (res.source == LyricsSourceKind.lrclib && res.raw.trim().isNotEmpty) {
       unawaited(_persistLyrics(track, res.raw));
       setState(() {
@@ -121,13 +135,17 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
       }
       await _persistLyrics(track, fetched.raw);
       if (!mounted || _loadedKey != track.key) return;
+      final parsed = LrcParser.parse(fetched.raw);
+      _rebuildLineKeys(parsed.lines.length);
       setState(() {
         _result = LyricsResult(
           raw: fetched.raw,
-          parsed: LrcParser.parse(fetched.raw),
+          parsed: parsed,
           source: LyricsSourceKind.manual,
         );
         _lastActiveLine = -1;
+        _userScrolling = false;
+        _initialScrollPending = true;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Текст загружен и сохранён офлайн')),
@@ -137,15 +155,14 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
     }
   }
 
-  void _scrollToLine(int idx, double speed) {
-    if (idx < 0 || !_scrollCtrl.hasClients) return;
-    final targetOffset = (idx * 44.0 - 120).clamp(
-      0.0,
-      _scrollCtrl.position.maxScrollExtent,
-    );
-    _scrollCtrl.animateTo(
-      targetOffset,
-      duration: LrcParser.scrollDurationForSpeed(speed),
+  void _scrollToLine(int idx, double speed, {required bool animate}) {
+    if (!mounted || idx < 0 || idx >= _lineKeys.length) return;
+    final ctx = _lineKeys[idx].currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.36,
+      duration: animate ? LrcParser.scrollDurationForSpeed(speed) : Duration.zero,
       curve: Curves.easeOutCubic,
     );
   }
@@ -184,9 +201,14 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
         : -1;
 
     if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
+      final wasInitial = _initialScrollPending;
       _lastActiveLine = activeIdx;
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => _scrollToLine(activeIdx, speed));
+      _initialScrollPending = false;
+      if (!_userScrolling) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _scrollToLine(activeIdx, speed, animate: !wasInitial),
+        );
+      }
     }
 
     return DraggableScrollableSheet(
@@ -293,48 +315,77 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
                             ),
                           ),
                         )
-                      : ListView.builder(
-                          controller: _scrollCtrl,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 16,
-                          ),
-                          itemCount: parsed.lines.length,
-                          itemBuilder: (_, idx) {
-                            final line = parsed.lines[idx];
-                            final isActive = idx == activeIdx;
-                            return InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: line.time == null
-                                  ? null
-                                  : () => ref
-                                      .read(audioHandlerProvider)
-                                      .seek(line.time!),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
-                                  horizontal: 6,
-                                ),
-                                child: Text(
-                                  line.text,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleMedium
-                                      ?.copyWith(
-                                        fontWeight: isActive
-                                            ? FontWeight.w800
-                                            : FontWeight.w400,
-                                        color: parsed.isSynced
-                                            ? (isActive
-                                                ? scheme.primary
-                                                : scheme.onSurface
-                                                    .withValues(alpha: 0.55))
-                                            : scheme.onSurface,
-                                      ),
-                                ),
-                              ),
-                            );
+                      : NotificationListener<UserScrollNotification>(
+                          onNotification: (n) {
+                            if (parsed.isSynced &&
+                                n.direction != ScrollDirection.idle) {
+                              _userScrolling = true;
+                              _resumeAutoScrollTimer?.cancel();
+                              _resumeAutoScrollTimer =
+                                  Timer(const Duration(seconds: 4), () {
+                                if (mounted) {
+                                  _userScrolling = false;
+                                  _scrollToLine(
+                                    _lastActiveLine,
+                                    speed,
+                                    animate: true,
+                                  );
+                                }
+                              });
+                            }
+                            return false;
                           },
+                          child: SingleChildScrollView(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.fromLTRB(20, 24, 20, 160),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: List.generate(parsed.lines.length, (idx) {
+                                final line = parsed.lines[idx];
+                                final isActive = idx == activeIdx;
+                                return InkWell(
+                                  key: idx < _lineKeys.length
+                                      ? _lineKeys[idx]
+                                      : null,
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: line.time == null
+                                      ? null
+                                      : () {
+                                          _userScrolling = false;
+                                          _resumeAutoScrollTimer?.cancel();
+                                          ref
+                                              .read(audioHandlerProvider)
+                                              .seek(line.time!);
+                                        },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 9,
+                                      horizontal: 6,
+                                    ),
+                                    child: Text(
+                                      line.text,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            height: 1.38,
+                                            fontSize: isActive ? 18 : 16,
+                                            fontWeight: isActive
+                                                ? FontWeight.w800
+                                                : FontWeight.w400,
+                                            color: parsed.isSynced
+                                                ? (isActive
+                                                    ? scheme.primary
+                                                    : scheme.onSurface
+                                                        .withValues(alpha: 0.48))
+                                                : scheme.onSurface,
+                                          ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          ),
                         ),
             ),
           ],
