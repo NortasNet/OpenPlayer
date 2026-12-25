@@ -248,10 +248,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                       },
                     ),
 
-                    // Page 2: Inline Lyrics (like reference screenshot)
+                    // Page 2: Inline Lyrics (speed-aware synced LRC + 1-tap online download & offline save)
                     _InlineLyricsView(
                       track: track,
                       position: position,
+                      duration: duration,
+                      playing: playing,
+                      playbackSpeed: speed,
                       glass: cfg.glassPanels,
                     ),
                   ],
@@ -1105,11 +1108,17 @@ class _InlineLyricsView extends ConsumerStatefulWidget {
   const _InlineLyricsView({
     required this.track,
     required this.position,
+    required this.duration,
+    required this.playing,
+    required this.playbackSpeed,
     required this.glass,
   });
 
   final Track track;
   final Duration position;
+  final Duration duration;
+  final bool playing;
+  final double playbackSpeed;
   final bool glass;
 
   @override
@@ -1120,29 +1129,73 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
   final ScrollController _scrollCtrl = ScrollController();
   LyricsResult? _result;
   bool _loading = true;
+  bool _downloading = false;
+  bool _showSyncBar = false;
   String? _loadedKey;
   String? _loadedOverride;
   int _lastActiveLine = -1;
 
+  // Smooth speed-aware clock anchor between 200ms just_audio position ticks
+  Duration _anchorPos = Duration.zero;
+  DateTime _anchorAt = DateTime.now();
+  Timer? _syncTicker;
+  Timer? _syncSaveDebounce;
+
   @override
   void initState() {
     super.initState();
+    _anchorPos = widget.position;
+    _anchorAt = DateTime.now();
     _load(widget.track);
+    _updateTicker();
   }
 
   @override
   void didUpdateWidget(covariant _InlineLyricsView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.position != oldWidget.position ||
+        widget.playing != oldWidget.playing ||
+        (widget.playbackSpeed - oldWidget.playbackSpeed).abs() > 0.001) {
+      _anchorPos = widget.position;
+      _anchorAt = DateTime.now();
+    }
     if (widget.track.key != _loadedKey ||
         widget.track.overrideLyrics != _loadedOverride) {
       _load(widget.track);
     }
+    _updateTicker();
   }
 
   @override
   void dispose() {
+    _syncTicker?.cancel();
+    _syncSaveDebounce?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _updateTicker() {
+    final shouldTick = widget.playing && (_result?.parsed.isSynced ?? false);
+    if (shouldTick && _syncTicker == null) {
+      _syncTicker = Timer.periodic(const Duration(milliseconds: 60), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!shouldTick && _syncTicker != null) {
+      _syncTicker?.cancel();
+      _syncTicker = null;
+    }
+  }
+
+  Future<void> _persistLyrics(Track track, String rawLyrics) async {
+    await ref.read(libraryControllerProvider.notifier).saveTrackOverride(
+          trackKey: track.key,
+          title: track.overrideTitle,
+          artist: track.overrideArtist,
+          album: track.overrideAlbum,
+          lyrics: rawLyrics,
+          keepExistingCoverIfNull: true,
+          keepExistingBgIfNull: true,
+        );
   }
 
   Future<void> _load(Track track) async {
@@ -1157,9 +1210,105 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
         .read(lyricsServiceProvider)
         .loadLyrics(track, allowLrclib: allowLrclib);
     if (!mounted || _loadedKey != track.key) return;
+
+    // Auto-persist lyrics fetched from LRCLIB so they stay offline permanently
+    if (res.source == LyricsSourceKind.lrclib && res.raw.trim().isNotEmpty) {
+      _loadedOverride = res.raw;
+      unawaited(_persistLyrics(track, res.raw));
+      setState(() {
+        _result = LyricsResult(
+          raw: res.raw,
+          parsed: res.parsed,
+          source: LyricsSourceKind.manual,
+        );
+        _loading = false;
+      });
+    } else {
+      setState(() {
+        _result = res;
+        _loading = false;
+      });
+    }
+    _updateTicker();
+  }
+
+  Future<void> _downloadAndSaveFromInternet(Track track) async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    try {
+      final fetched = await ref
+          .read(lyricsServiceProvider)
+          .fetchFromLrclibDetailed(track);
+      if (!mounted || _loadedKey != track.key) return;
+
+      if (fetched == null || fetched.raw.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Текст для этого трека не найден в интернете'),
+          ),
+        );
+        return;
+      }
+
+      _loadedOverride = fetched.raw;
+      await _persistLyrics(track, fetched.raw);
+      if (!mounted || _loadedKey != track.key) return;
+
+      final parsed = LrcParser.parse(fetched.raw);
+      setState(() {
+        _result = LyricsResult(
+          raw: fetched.raw,
+          parsed: parsed,
+          source: LyricsSourceKind.manual,
+        );
+        _lastActiveLine = -1;
+      });
+      _updateTicker();
+
+      final scaleNote = (fetched.autoTempoScale - 1.0).abs() >= 0.005
+          ? ' • темп ${fetched.autoTempoScale.toStringAsFixed(2)}×'
+          : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            fetched.isSynced
+                ? 'Синхронизированный текст загружен и сохранён$scaleNote'
+                : 'Текст загружен и сохранён офлайн',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  void _adjustSync(Track track, {int deltaOffsetMs = 0, double deltaScale = 0.0, bool reset = false}) {
+    final current = _result;
+    if (current == null || current.raw.trim().isEmpty) return;
+    final parsed = current.parsed;
+    final nextOffset = reset ? 0 : (parsed.offsetMs + deltaOffsetMs).clamp(-30000, 30000);
+    final nextScale = reset
+        ? 1.0
+        : double.parse((parsed.tempoScale + deltaScale).clamp(0.5, 2.0).toStringAsFixed(3));
+    final updatedRaw = LrcParser.withSyncTags(
+      current.raw,
+      offsetMs: nextOffset,
+      tempoScale: nextScale,
+    );
+    final nextParsed = LrcParser.parse(updatedRaw);
+    _loadedOverride = updatedRaw;
     setState(() {
-      _result = res;
-      _loading = false;
+      _result = LyricsResult(
+        raw: updatedRaw,
+        parsed: nextParsed,
+        source: LyricsSourceKind.manual,
+      );
+      _lastActiveLine = -1;
+    });
+
+    _syncSaveDebounce?.cancel();
+    _syncSaveDebounce = Timer(const Duration(milliseconds: 400), () {
+      _persistLyrics(track, updatedRaw);
     });
   }
 
@@ -1171,7 +1320,7 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
     );
     _scrollCtrl.animateTo(
       targetOffset,
-      duration: const Duration(milliseconds: 240),
+      duration: LrcParser.scrollDurationForSpeed(widget.playbackSpeed),
       curve: Curves.easeOutCubic,
     );
   }
@@ -1181,9 +1330,20 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
     final scheme = Theme.of(context).colorScheme;
     final lrclibEnabled = ref.watch(lrclibEnabledProvider);
     final parsed = _result?.parsed;
+    final effectivePos = LrcParser.effectiveLyricsPosition(
+      anchorPosition: _anchorPos,
+      elapsedSinceAnchor: DateTime.now().difference(_anchorAt),
+      playbackSpeed: widget.playbackSpeed,
+      isPlaying: widget.playing,
+      duration: widget.duration,
+    );
     final activeIdx = (parsed != null && parsed.isSynced)
-        ? LrcParser.activeLineIndex(parsed.lines, widget.position)
+        ? LrcParser.activeLineIndex(parsed.lines, effectivePos)
         : -1;
+    final speedAnimDur = LrcParser.scrollDurationForSpeed(widget.playbackSpeed);
+    final hasCustomSync = parsed != null &&
+        parsed.isSynced &&
+        (parsed.offsetMs != 0 || (parsed.tempoScale - 1.0).abs() >= 0.005);
 
     if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
       _lastActiveLine = activeIdx;
@@ -1202,23 +1362,62 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Header row matching user's screenshot: Title + Gear/Settings icon
+          // Header row: Download online | Title + status | Sync tune + Settings
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 6, 8),
+            padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
             child: Row(
               children: [
-                const SizedBox(width: 36),
+                IconButton(
+                  icon: _downloading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.cloud_download_rounded, size: 22),
+                  tooltip: 'Загрузить текст из интернета и сохранить',
+                  onPressed: _downloading
+                      ? null
+                      : () => _downloadAndSaveFromInternet(widget.track),
+                ),
                 Expanded(
-                  child: Text(
-                    widget.track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.track.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      if (!_loading && parsed != null && !parsed.isEmpty)
+                        Text(
+                          _statusSubtitle(parsed, _result?.source),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
                         ),
+                    ],
                   ),
                 ),
+                if (parsed != null && parsed.isSynced)
+                  IconButton(
+                    icon: Icon(
+                      Icons.tune_rounded,
+                      size: 21,
+                      color: (_showSyncBar || hasCustomSync)
+                          ? scheme.primary
+                          : null,
+                    ),
+                    tooltip: 'Синхронизация текста',
+                    onPressed: () =>
+                        setState(() => _showSyncBar = !_showSyncBar),
+                  ),
                 IconButton(
                   icon: const Icon(Icons.settings_rounded, size: 22),
                   tooltip: 'Настройки текста',
@@ -1228,6 +1427,17 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
               ],
             ),
           ),
+          if (_showSyncBar && parsed != null && parsed.isSynced)
+            _LyricsSyncControlBar(
+              offsetMs: parsed.offsetMs,
+              tempoScale: parsed.tempoScale,
+              playbackSpeed: widget.playbackSpeed,
+              onAdjustOffset: (delta) =>
+                  _adjustSync(widget.track, deltaOffsetMs: delta),
+              onAdjustScale: (delta) =>
+                  _adjustSync(widget.track, deltaScale: delta),
+              onReset: () => _adjustSync(widget.track, reset: true),
+            ),
           Divider(height: 1, color: Colors.white.withValues(alpha: 0.10)),
           Expanded(
             child: _loading
@@ -1252,6 +1462,31 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                                     ),
                               ),
                               const SizedBox(height: 18),
+                              FilledButton.icon(
+                                onPressed: _downloading
+                                    ? null
+                                    : () => _downloadAndSaveFromInternet(
+                                          widget.track,
+                                        ),
+                                icon: _downloading
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.cloud_download_rounded,
+                                        size: 19,
+                                      ),
+                                label: Text(
+                                  _downloading
+                                      ? 'Загрузка текста...'
+                                      : 'Загрузить из интернета',
+                                ),
+                              ),
+                              const SizedBox(height: 10),
                               OutlinedButton(
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(
@@ -1266,23 +1501,6 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                                 onPressed: () =>
                                     _editLyricsDialog(context, widget.track),
                                 child: const Text('Редактировать текст'),
-                              ),
-                              const SizedBox(height: 10),
-                              TextButton.icon(
-                                onPressed: () async {
-                                  if (!lrclibEnabled) {
-                                    await ref
-                                        .read(lrclibEnabledProvider.notifier)
-                                        .setEnabled(true);
-                                  }
-                                  await _load(widget.track);
-                                },
-                                icon: const Icon(Icons.search_rounded, size: 18),
-                                label: Text(
-                                  lrclibEnabled
-                                      ? 'Повторить поиск (LRCLIB)'
-                                      : 'Найти текст онлайн (LRCLIB)',
-                                ),
                               ),
                             ],
                           ),
@@ -1309,24 +1527,31 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                                     vertical: 8,
                                     horizontal: 6,
                                   ),
-                                  child: Text(
-                                    line.text,
+                                  child: AnimatedDefaultTextStyle(
+                                    duration: speedAnimDur,
+                                    curve: Curves.easeOutCubic,
                                     textAlign: TextAlign.center,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(
-                                          height: 1.35,
-                                          fontWeight: isActive
-                                              ? FontWeight.w800
-                                              : FontWeight.w500,
-                                          color: parsed.isSynced
-                                              ? (isActive
-                                                  ? scheme.primary
-                                                  : scheme.onSurface
-                                                      .withValues(alpha: 0.5))
-                                              : scheme.onSurface,
-                                        ),
+                                    style: (Theme.of(context)
+                                                .textTheme
+                                                .titleMedium ??
+                                            const TextStyle(fontSize: 16))
+                                        .copyWith(
+                                      height: 1.35,
+                                      fontSize: isActive ? 18 : 16,
+                                      fontWeight: isActive
+                                          ? FontWeight.w800
+                                          : FontWeight.w500,
+                                      color: parsed.isSynced
+                                          ? (isActive
+                                              ? scheme.primary
+                                              : scheme.onSurface
+                                                  .withValues(alpha: 0.48))
+                                          : scheme.onSurface,
+                                    ),
+                                    child: Text(
+                                      line.text,
+                                      textAlign: TextAlign.center,
+                                    ),
                                   ),
                                 ),
                               );
@@ -1350,6 +1575,32 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
     );
   }
 
+  String _statusSubtitle(ParsedLyrics parsed, LyricsSourceKind? source) {
+    final parts = <String>[];
+    switch (source) {
+      case LyricsSourceKind.manual:
+        parts.add('Сохранён офлайн');
+      case LyricsSourceKind.localLrc:
+        parts.add('Локальный .lrc');
+      case LyricsSourceKind.embedded:
+        parts.add('Тег файла');
+      case LyricsSourceKind.lrclib:
+        parts.add('LRCLIB');
+      case LyricsSourceKind.none || null:
+        break;
+    }
+    if (parsed.isSynced) {
+      parts.add('Синхр.');
+    }
+    if ((widget.playbackSpeed - 1.0).abs() > 0.01) {
+      parts.add('${widget.playbackSpeed.toStringAsFixed(2)}×');
+    }
+    if ((parsed.tempoScale - 1.0).abs() >= 0.005) {
+      parts.add('темп ${parsed.tempoScale.toStringAsFixed(2)}×');
+    }
+    return parts.join(' • ');
+  }
+
   void _showLyricsSettings(
     BuildContext context,
     Track track,
@@ -1369,6 +1620,17 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     ListTile(
+                      leading: const Icon(Icons.cloud_download_rounded),
+                      title: const Text('Загрузить текст из интернета'),
+                      subtitle: const Text(
+                        'Скачивает с LRCLIB и навсегда сохраняет офлайн',
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _downloadAndSaveFromInternet(track);
+                      },
+                    ),
+                    ListTile(
                       leading: const Icon(Icons.edit_note_rounded),
                       title: const Text('Редактировать текст'),
                       onTap: () {
@@ -1378,8 +1640,10 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
                     ),
                     SwitchListTile(
                       secondary: const Icon(Icons.cloud_outlined),
-                      title: const Text('Онлайн-поиск текстов (LRCLIB)'),
-                      subtitle: const Text('По умолчанию выключено'),
+                      title: const Text('Автопоиск текстов (LRCLIB)'),
+                      subtitle: const Text(
+                        'Найденные тексты автоматически сохраняются в память',
+                      ),
                       value: online,
                       onChanged: (v) async {
                         await ref
@@ -1420,23 +1684,175 @@ class _InlineLyricsViewState extends ConsumerState<_InlineLyricsView> {
           ),
           FilledButton(
             onPressed: () async {
-              await ref
-                  .read(libraryControllerProvider.notifier)
-                  .saveTrackOverride(
-                    trackKey: track.key,
-                    title: track.overrideTitle,
-                    artist: track.overrideArtist,
-                    album: track.overrideAlbum,
-                    lyrics: ctrl.text,
-                    keepExistingCoverIfNull: true,
-                    keepExistingBgIfNull: true,
-                  );
+              await _persistLyrics(track, ctrl.text);
               if (ctx.mounted) Navigator.pop(ctx);
               await _load(track.copyWith(overrideLyrics: ctrl.text));
             },
             child: const Text('Сохранить'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _LyricsSyncControlBar extends StatelessWidget {
+  const _LyricsSyncControlBar({
+    required this.offsetMs,
+    required this.tempoScale,
+    required this.playbackSpeed,
+    required this.onAdjustOffset,
+    required this.onAdjustScale,
+    required this.onReset,
+  });
+
+  final int offsetMs;
+  final double tempoScale;
+  final double playbackSpeed;
+  final ValueChanged<int> onAdjustOffset;
+  final ValueChanged<double> onAdjustScale;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // User-friendly sign: positive delay = lyrics appear later, negative = earlier
+    final delaySec = -offsetMs / 1000.0;
+    final delayLabel =
+        '${delaySec >= 0 ? '+' : ''}${delaySec.toStringAsFixed(2)}с';
+    final hasCustom = offsetMs != 0 || (tempoScale - 1.0).abs() >= 0.005;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Сдвиг',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const Spacer(),
+              _MiniSyncChip(
+                label: '−0.5с',
+                onTap: () => onAdjustOffset(500),
+              ),
+              const SizedBox(width: 4),
+              _MiniSyncChip(
+                label: '−0.25с',
+                onTap: () => onAdjustOffset(250),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  delayLabel,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: offsetMs != 0 ? scheme.primary : scheme.onSurface,
+                      ),
+                ),
+              ),
+              _MiniSyncChip(
+                label: '+0.25с',
+                onTap: () => onAdjustOffset(-250),
+              ),
+              const SizedBox(width: 4),
+              _MiniSyncChip(
+                label: '+0.5с',
+                onTap: () => onAdjustOffset(-500),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Text(
+                'Темп текста',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
+              const Spacer(),
+              _MiniSyncChip(
+                label: '−0.05×',
+                onTap: () => onAdjustScale(-0.05),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  '${tempoScale.toStringAsFixed(2)}×',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: (tempoScale - 1.0).abs() >= 0.005
+                            ? scheme.primary
+                            : scheme.onSurface,
+                      ),
+                ),
+              ),
+              _MiniSyncChip(
+                label: '+0.05×',
+                onTap: () => onAdjustScale(0.05),
+              ),
+              if (hasCustom) ...[
+                const SizedBox(width: 6),
+                _MiniSyncChip(
+                  label: 'Сброс',
+                  accent: true,
+                  onTap: onReset,
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniSyncChip extends StatelessWidget {
+  const _MiniSyncChip({
+    required this.label,
+    required this.onTap,
+    this.accent = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: accent
+              ? scheme.primary.withValues(alpha: 0.22)
+              : scheme.surface.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: accent
+                ? scheme.primary.withValues(alpha: 0.5)
+                : Colors.white.withValues(alpha: 0.14),
+          ),
+        ),
+        child: Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: accent ? scheme.primary : scheme.onSurface,
+              ),
+        ),
       ),
     );
   }

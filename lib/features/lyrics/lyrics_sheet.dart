@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/providers.dart';
@@ -28,8 +29,13 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
   final ScrollController _scrollCtrl = ScrollController();
   LyricsResult? _result;
   bool _loading = true;
+  bool _downloading = false;
   String? _loadedKey;
   int _lastActiveLine = -1;
+
+  Duration _anchorPos = Duration.zero;
+  DateTime _anchorAt = DateTime.now();
+  Timer? _syncTicker;
 
   @override
   void initState() {
@@ -39,8 +45,33 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
 
   @override
   void dispose() {
+    _syncTicker?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _updateTicker(bool playing) {
+    final shouldTick = playing && (_result?.parsed.isSynced ?? false);
+    if (shouldTick && _syncTicker == null) {
+      _syncTicker = Timer.periodic(const Duration(milliseconds: 60), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!shouldTick && _syncTicker != null) {
+      _syncTicker?.cancel();
+      _syncTicker = null;
+    }
+  }
+
+  Future<void> _persistLyrics(Track track, String raw) async {
+    await ref.read(libraryControllerProvider.notifier).saveTrackOverride(
+          trackKey: track.key,
+          title: track.overrideTitle,
+          artist: track.overrideArtist,
+          album: track.overrideAlbum,
+          lyrics: raw,
+          keepExistingCoverIfNull: true,
+          keepExistingBgIfNull: true,
+        );
   }
 
   Future<void> _load(Track track) async {
@@ -54,13 +85,59 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
         .read(lyricsServiceProvider)
         .loadLyrics(track, allowLrclib: allowLrclib);
     if (!mounted || _loadedKey != track.key) return;
-    setState(() {
-      _result = res;
-      _loading = false;
-    });
+    if (res.source == LyricsSourceKind.lrclib && res.raw.trim().isNotEmpty) {
+      unawaited(_persistLyrics(track, res.raw));
+      setState(() {
+        _result = LyricsResult(
+          raw: res.raw,
+          parsed: res.parsed,
+          source: LyricsSourceKind.manual,
+        );
+        _loading = false;
+      });
+    } else {
+      setState(() {
+        _result = res;
+        _loading = false;
+      });
+    }
   }
 
-  void _scrollToLine(int idx) {
+  Future<void> _downloadFromInternet(Track track) async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    try {
+      final fetched = await ref
+          .read(lyricsServiceProvider)
+          .fetchFromLrclibDetailed(track);
+      if (!mounted || _loadedKey != track.key) return;
+      if (fetched == null || fetched.raw.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Текст для этого трека не найден в интернете'),
+          ),
+        );
+        return;
+      }
+      await _persistLyrics(track, fetched.raw);
+      if (!mounted || _loadedKey != track.key) return;
+      setState(() {
+        _result = LyricsResult(
+          raw: fetched.raw,
+          parsed: LrcParser.parse(fetched.raw),
+          source: LyricsSourceKind.manual,
+        );
+        _lastActiveLine = -1;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Текст загружен и сохранён офлайн')),
+      );
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
+
+  void _scrollToLine(int idx, double speed) {
     if (idx < 0 || !_scrollCtrl.hasClients) return;
     final targetOffset = (idx * 44.0 - 120).clamp(
       0.0,
@@ -68,7 +145,7 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
     );
     _scrollCtrl.animateTo(
       targetOffset,
-      duration: const Duration(milliseconds: 280),
+      duration: LrcParser.scrollDurationForSpeed(speed),
       curve: Curves.easeOutCubic,
     );
   }
@@ -81,16 +158,35 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
     }
 
     final position = ref.watch(positionProvider).value ?? Duration.zero;
+    final duration = ref.watch(durationProvider).value ?? track.duration;
+    final playing = ref.watch(playingProvider).value ?? false;
+    final speed = ref.watch(playbackSpeedProvider).value ?? 1.0;
+
+    if (position != _anchorPos) {
+      _anchorPos = position;
+      _anchorAt = DateTime.now();
+    }
+    _updateTicker(playing);
+
+    final effectivePos = LrcParser.effectiveLyricsPosition(
+      anchorPosition: _anchorPos,
+      elapsedSinceAnchor: DateTime.now().difference(_anchorAt),
+      playbackSpeed: speed,
+      isPlaying: playing,
+      duration: duration,
+    );
+
     final lrclibEnabled = ref.watch(lrclibEnabledProvider);
     final scheme = Theme.of(context).colorScheme;
     final parsed = _result?.parsed;
     final activeIdx = (parsed != null && parsed.isSynced)
-        ? LrcParser.activeLineIndex(parsed.lines, position)
+        ? LrcParser.activeLineIndex(parsed.lines, effectivePos)
         : -1;
 
     if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
       _lastActiveLine = activeIdx;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToLine(activeIdx));
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _scrollToLine(activeIdx, speed));
     }
 
     return DraggableScrollableSheet(
@@ -128,6 +224,19 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
                     ),
                   ),
                   IconButton(
+                    icon: _downloading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cloud_download_rounded),
+                    tooltip: 'Загрузить из интернета и сохранить',
+                    onPressed: _downloading
+                        ? null
+                        : () => _downloadFromInternet(track),
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.edit_note_rounded),
                     tooltip: 'Редактировать текст',
                     onPressed: () => _editLyricsDialog(context, track),
@@ -137,8 +246,10 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
             ),
             SwitchListTile(
               dense: true,
-              title: const Text('Онлайн-поиск текстов (LRCLIB)'),
-              subtitle: const Text('По умолчанию выключено'),
+              title: const Text('Автопоиск текстов (LRCLIB)'),
+              subtitle: const Text(
+                'Найденные тексты автоматически сохраняются в память',
+              ),
               value: lrclibEnabled,
               onChanged: (v) async {
                 await ref.read(lrclibEnabledProvider.notifier).setEnabled(v);
@@ -164,7 +275,15 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
                                 const SizedBox(height: 12),
                                 const Text('Текст песни не найден'),
                                 const SizedBox(height: 12),
-                                FilledButton.tonalIcon(
+                                FilledButton.icon(
+                                  onPressed: _downloading
+                                      ? null
+                                      : () => _downloadFromInternet(track),
+                                  icon: const Icon(Icons.cloud_download_rounded),
+                                  label: const Text('Загрузить из интернета'),
+                                ),
+                                const SizedBox(height: 8),
+                                OutlinedButton.icon(
                                   onPressed: () =>
                                       _editLyricsDialog(context, track),
                                   icon: const Icon(Icons.edit_rounded),
@@ -226,7 +345,7 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
 
   String _sourceLabel(LyricsSourceKind? kind) {
     return switch (kind) {
-      LyricsSourceKind.manual => 'Источник: сохранённый текст',
+      LyricsSourceKind.manual => 'Источник: сохранённый текст (офлайн)',
       LyricsSourceKind.localLrc => 'Источник: локальный файл .lrc',
       LyricsSourceKind.embedded => 'Источник: тег внутри файла',
       LyricsSourceKind.lrclib => 'Источник: LRCLIB',
@@ -256,16 +375,7 @@ class _LyricsSheetState extends ConsumerState<_LyricsSheet> {
           ),
           FilledButton(
             onPressed: () async {
-              await ref
-                  .read(libraryControllerProvider.notifier)
-                  .saveTrackOverride(
-                    trackKey: track.key,
-                    title: track.overrideTitle,
-                    artist: track.overrideArtist,
-                    album: track.overrideAlbum,
-                    lyrics: ctrl.text,
-                    keepExistingCoverIfNull: true,
-                  );
+              await _persistLyrics(track, ctrl.text);
               if (ctx.mounted) Navigator.pop(ctx);
               await _load(track.copyWith(overrideLyrics: ctrl.text));
             },
