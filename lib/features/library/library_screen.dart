@@ -10,6 +10,7 @@ import '../../theme/theme_config.dart';
 import '../../theme/theme_controller.dart';
 import '../../widgets/blurred_background.dart';
 import '../../widgets/cover_art.dart';
+import '../downloads/download_controller.dart';
 import '../edit/edit_track_sheet.dart';
 import '../player/mini_player.dart';
 import '../playlists/add_to_playlist_sheet.dart';
@@ -217,6 +218,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     ],
                   ),
                   IconButton(
+                    icon: Badge(
+                      isLabelVisible:
+                          ref.watch(downloadControllerProvider).activeCount > 0,
+                      label: Text(
+                        '${ref.watch(downloadControllerProvider).activeCount}',
+                      ),
+                      child: const Icon(Icons.cloud_download_outlined),
+                    ),
+                    tooltip: 'Загрузка музыки',
+                    onPressed: () => context.push('/downloads'),
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.palette_rounded),
                     tooltip: 'Внешний вид',
                     onPressed: () => context.push('/appearance'),
@@ -225,6 +238,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     icon: const Icon(Icons.more_vert_rounded),
                     onSelected: (v) {
                       switch (v) {
+                        case 'downloads':
+                          context.push('/downloads');
                         case 'stats':
                           context.push('/stats');
                         case 'filter':
@@ -240,6 +255,15 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       }
                     },
                     itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'downloads',
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(Icons.cloud_download_outlined),
+                          title: Text('Загрузка музыки'),
+                        ),
+                      ),
                       const PopupMenuItem(
                         value: 'stats',
                         child: ListTile(

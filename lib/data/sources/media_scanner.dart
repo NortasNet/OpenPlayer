@@ -1,8 +1,47 @@
 import 'package:flutter/services.dart';
 import '../models/track.dart';
 
+class SavedAudioFile {
+  const SavedAudioFile({
+    required this.path,
+    required this.uri,
+    required this.size,
+  });
+
+  final String path;
+  final String uri;
+  final int size;
+}
+
 class MediaScanner {
   static const _channel = MethodChannel('openplayer/scanner');
+
+  Future<SavedAudioFile?> saveDownloadedAudio({
+    required String tempPath,
+    required String fileName,
+    required String mimeType,
+    String title = '',
+    String artist = '',
+    String album = '',
+  }) async {
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'saveDownloadedAudio',
+      {
+        'tempPath': tempPath,
+        'fileName': fileName,
+        'mimeType': mimeType,
+        'title': title,
+        'artist': artist,
+        'album': album,
+      },
+    );
+    if (res == null) return null;
+    return SavedAudioFile(
+      path: (res['path'] as String?) ?? '',
+      uri: (res['uri'] as String?) ?? '',
+      size: (res['size'] as num?)?.toInt() ?? 0,
+    );
+  }
 
   Future<List<Track>> scan({int minDurationMs = 10000}) async {
     final rawList = await _channel.invokeMethod<List<dynamic>>(

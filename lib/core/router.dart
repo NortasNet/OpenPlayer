@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import '../features/downloads/downloads_screen.dart';
 import '../features/equalizer/equalizer_screen.dart';
 import '../features/library/library_screen.dart';
 import '../features/player/now_playing_screen.dart';
@@ -41,6 +42,13 @@ final appRouter = GoRouter(
       pageBuilder: (context, state) => NoTransitionPage(
         key: state.pageKey,
         child: const StatsScreen(),
+      ),
+    ),
+    GoRoute(
+      path: '/downloads',
+      pageBuilder: (context, state) => NoTransitionPage(
+        key: state.pageKey,
+        child: const DownloadsScreen(),
       ),
     ),
   ],

@@ -1,6 +1,7 @@
 package com.openplayer.app
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,7 +13,10 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -23,7 +27,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCallHandler {
     private val executor = Executors.newFixedThreadPool(3)
@@ -66,6 +72,29 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
                 executor.execute {
                     val ok = renderDefaultArtToFile(seedColor, accentColor, destPath)
                     mainHandler.post { result.success(ok) }
+                }
+            }
+            "saveDownloadedAudio" -> {
+                val tempPath = call.argument<String>("tempPath") ?: ""
+                val fileName = call.argument<String>("fileName") ?: "track.mp3"
+                val mimeType = call.argument<String>("mimeType") ?: "audio/mpeg"
+                val title = call.argument<String>("title") ?: ""
+                val artist = call.argument<String>("artist") ?: ""
+                val album = call.argument<String>("album") ?: ""
+                executor.execute {
+                    try {
+                        val saved = saveDownloadedAudio(
+                            tempPath = tempPath,
+                            fileName = fileName,
+                            mimeType = mimeType,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                        )
+                        mainHandler.post { result.success(saved) }
+                    } catch (e: Exception) {
+                        mainHandler.post { result.error("SAVE_AUDIO_ERROR", e.message, null) }
+                    }
                 }
             }
             else -> result.notImplemented()
@@ -506,6 +535,142 @@ class MediaScannerPlugin(private val context: Context) : MethodChannel.MethodCal
             destFile.exists() && destFile.length() > 32
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun saveDownloadedAudio(
+        tempPath: String,
+        fileName: String,
+        mimeType: String,
+        title: String,
+        artist: String,
+        album: String,
+    ): Map<String, Any?> {
+        val src = File(tempPath)
+        if (!src.exists() || src.length() <= 0L) {
+            throw IllegalArgumentException("Temporary audio file is missing or empty")
+        }
+        val cleanName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "track.mp3" }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, cleanName)
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/OpenPlayer")
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+                if (title.isNotBlank()) put(MediaStore.Audio.Media.TITLE, title.trim())
+                if (artist.isNotBlank()) put(MediaStore.Audio.Media.ARTIST, artist.trim())
+                if (album.isNotBlank()) put(MediaStore.Audio.Media.ALBUM, album.trim())
+            }
+            val insertedUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert returned null")
+
+            try {
+                resolver.openOutputStream(insertedUri)?.use { out ->
+                    FileInputStream(src).use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open MediaStore output stream")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                }
+                resolver.update(insertedUri, doneValues, null, null)
+            } catch (e: Exception) {
+                try { resolver.delete(insertedUri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+
+            var resolvedPath = ""
+            var resolvedSize = src.length()
+            resolver.query(
+                insertedUri,
+                arrayOf(MediaStore.Audio.Media.DATA, MediaStore.Audio.Media.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                    if (dataIdx >= 0) resolvedPath = cursor.getString(dataIdx) ?: ""
+                    if (sizeIdx >= 0) {
+                        val s = cursor.getLong(sizeIdx)
+                        if (s > 0L) resolvedSize = s
+                    }
+                }
+            }
+
+            if (resolvedPath.isNotEmpty()) {
+                val latch = CountDownLatch(1)
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(resolvedPath),
+                    arrayOf(mimeType),
+                ) { _, _ -> latch.countDown() }
+                try { latch.await(2500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+            }
+
+            try { src.delete() } catch (_: Exception) {}
+
+            return mapOf(
+                "path" to resolvedPath,
+                "uri" to insertedUri.toString(),
+                "size" to resolvedSize,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            val musicRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+            val dir = File(musicRoot, "OpenPlayer")
+            if (!dir.exists()) dir.mkdirs()
+
+            val targetDir = if (dir.exists() && dir.canWrite()) {
+                dir
+            } else {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "OpenPlayer").apply {
+                    mkdirs()
+                }
+            }
+
+            val dot = cleanName.lastIndexOf('.')
+            val base = if (dot > 0) cleanName.substring(0, dot) else cleanName
+            val ext = if (dot > 0) cleanName.substring(dot) else ".mp3"
+            var dest = File(targetDir, cleanName)
+            var counter = 1
+            while (dest.exists()) {
+                dest = File(targetDir, "$base ($counter)$ext")
+                counter++
+            }
+
+            FileInputStream(src).use { input ->
+                FileOutputStream(dest).use { out ->
+                    input.copyTo(out, bufferSize = 32 * 1024)
+                    out.flush()
+                }
+            }
+
+            var scannedUriStr = Uri.fromFile(dest).toString()
+            val latch = CountDownLatch(1)
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(dest.absolutePath),
+                arrayOf(mimeType),
+            ) { _, uri ->
+                if (uri != null) scannedUriStr = uri.toString()
+                latch.countDown()
+            }
+            try { latch.await(2500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+
+            try { src.delete() } catch (_: Exception) {}
+
+            return mapOf(
+                "path" to dest.absolutePath,
+                "uri" to scannedUriStr,
+                "size" to dest.length(),
+            )
         }
     }
 
