@@ -146,6 +146,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               )
             : AppBar(
                 backgroundColor: Colors.transparent,
+                titleSpacing: 12,
                 title: _searching
                     ? Container(
                         height: 40,
@@ -167,6 +168,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                         ),
                       )
                     : Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
                             width: 30,
@@ -183,18 +185,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                               color: scheme.onPrimary,
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          const Text(
-                            'OpenPlayer',
-                            style: TextStyle(fontWeight: FontWeight.w800),
+                          const SizedBox(width: 9),
+                          const Flexible(
+                            child: Text(
+                              'OpenPlayer',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 19,
+                              ),
+                            ),
                           ),
                         ],
                       ),
                 actions: [
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: Icon(
                       _searching ? Icons.close_rounded : Icons.search_rounded,
                     ),
+                    tooltip: 'Поиск',
                     onPressed: () {
                       setState(() {
                         _searching = !_searching;
@@ -205,19 +216,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                       });
                     },
                   ),
-                  PopupMenuButton<TrackSortOrder>(
-                    icon: const Icon(Icons.sort_rounded),
-                    tooltip: 'Сортировка',
-                    onSelected: ctrl.setSortOrder,
-                    itemBuilder: (_) => [
-                      _sortItem(TrackSortOrder.title, 'По названию', lib),
-                      _sortItem(
-                          TrackSortOrder.dateAdded, 'По дате добавления', lib),
-                      _sortItem(TrackSortOrder.duration, 'По длительности', lib),
-                      _sortItem(TrackSortOrder.playCount, 'По частоте', lib),
-                    ],
-                  ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: Badge(
                       isLabelVisible:
                           ref.watch(downloadControllerProvider).activeCount > 0,
@@ -230,11 +230,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     onPressed: () => context.push('/downloads'),
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.palette_rounded),
                     tooltip: 'Внешний вид',
                     onPressed: () => context.push('/appearance'),
                   ),
                   PopupMenuButton<String>(
+                    padding: EdgeInsets.zero,
                     icon: const Icon(Icons.more_vert_rounded),
                     onSelected: (v) {
                       switch (v) {
@@ -458,29 +460,29 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     ),
     );
   }
+}
 
-  PopupMenuItem<TrackSortOrder> _sortItem(
-    TrackSortOrder order,
-    String label,
-    LibraryState lib,
-  ) {
-    final active = lib.sortOrder == order;
-    return PopupMenuItem(
-      value: order,
-      child: Row(
-        children: [
-          Expanded(child: Text(label)),
-          if (active)
-            Icon(
-              lib.sortAscending
-                  ? Icons.arrow_upward_rounded
-                  : Icons.arrow_downward_rounded,
-              size: 18,
-            ),
-        ],
-      ),
-    );
-  }
+PopupMenuItem<TrackSortOrder> _buildSortItem(
+  TrackSortOrder order,
+  String label,
+  LibraryState lib,
+) {
+  final active = lib.sortOrder == order;
+  return PopupMenuItem(
+    value: order,
+    child: Row(
+      children: [
+        Expanded(child: Text(label)),
+        if (active)
+          Icon(
+            lib.sortAscending
+                ? Icons.arrow_upward_rounded
+                : Icons.arrow_downward_rounded,
+            size: 18,
+          ),
+      ],
+    ),
+  );
 }
 
 class _PermissionScreen extends StatelessWidget {
@@ -705,6 +707,39 @@ class _TracksTabState extends ConsumerState<_TracksTab> {
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const Spacer(),
+                        PopupMenuButton<TrackSortOrder>(
+                          icon: const Icon(Icons.sort_rounded, size: 22),
+                          tooltip: 'Сортировка',
+                          onSelected: ref
+                              .read(libraryControllerProvider.notifier)
+                              .setSortOrder,
+                          itemBuilder: (_) {
+                            final lib = ref.read(libraryControllerProvider);
+                            return [
+                              _buildSortItem(
+                                TrackSortOrder.title,
+                                'По названию',
+                                lib,
+                              ),
+                              _buildSortItem(
+                                TrackSortOrder.dateAdded,
+                                'По дате добавления',
+                                lib,
+                              ),
+                              _buildSortItem(
+                                TrackSortOrder.duration,
+                                'По длительности',
+                                lib,
+                              ),
+                              _buildSortItem(
+                                TrackSortOrder.playCount,
+                                'По частоте',
+                                lib,
+                              ),
+                            ];
+                          },
+                        ),
+                        const SizedBox(width: 2),
                         FilledButton.tonalIcon(
                           style: FilledButton.styleFrom(
                             backgroundColor: cfg.glassPanels

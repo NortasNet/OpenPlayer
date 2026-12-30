@@ -1009,13 +1009,43 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
   }
 
+  Future<String?> _resolveWidgetArtAsync(Track t) async {
+    final trackBg = await _resolveCustomMediaAsync(t.overrideBgPath);
+    if (trackBg != null) return trackBg;
+
+    if (t.overrideCoverPath != null &&
+        t.overrideCoverPath!.isNotEmpty &&
+        File(t.overrideCoverPath!).existsSync()) {
+      return t.overrideCoverPath;
+    }
+
+    final embeddedCover = await _metadataReader.getCoverPath(
+      t.key,
+      t.path,
+      uri: t.uri,
+      albumId: t.albumId,
+      album: t.album,
+      folder: t.folder,
+    );
+    if (embeddedCover != null && File(embeddedCover).existsSync()) {
+      return embeddedCover;
+    }
+
+    if (_useGlobalCustomBg) {
+      final globalBg = await _resolveCustomMediaAsync(_globalBgPath);
+      if (globalBg != null) return globalBg;
+    }
+
+    return _metadataReader.getDefaultArtPath(_themeSeedArgb, _themeAccentArgb);
+  }
+
   Future<void> _syncHomeWidget() async {
     try {
       final track = currentTrack;
       final playing = _engine.playing;
       String? bgPath;
       if (track != null) {
-        bgPath = await _resolveNotificationArtAsync(track);
+        bgPath = await _resolveWidgetArtAsync(track);
       } else {
         bgPath = await _metadataReader.getDefaultArtPath(
           _themeSeedArgb,
@@ -1023,15 +1053,16 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         );
       }
       final fav = track?.favorite ?? false;
+      final posMs = _engine.position.inMilliseconds.clamp(0, 86400000);
       final durMs = (_engine.duration ?? track?.duration ?? Duration.zero)
-          .inMilliseconds;
+          .inMilliseconds
+          .clamp(0, 86400000);
       final progress = durMs > 0
-          ? ((_engine.position.inMilliseconds / durMs) * 1000)
-              .round()
-              .clamp(0, 1000)
+          ? ((posMs / durMs) * 1000).round().clamp(0, 1000)
           : 0;
+      final timeBucket = _widgetStyle == 'iosCard' ? (posMs ~/ 3000) : (progress ~/ 25);
       final sig =
-          '${track?.key}|${track?.title}|${track?.artist}|$playing|$fav|$bgPath|$_widgetStyle|${_widgetOpacity.toStringAsFixed(2)}|$_widgetShowFavorite|$_themeSeedArgb|$_themeAccentArgb|${progress ~/ 25}';
+          '${track?.key}|${track?.title}|${track?.artist}|$playing|$fav|$bgPath|$_widgetStyle|${_widgetOpacity.toStringAsFixed(2)}|$_widgetShowFavorite|$_themeSeedArgb|$_themeAccentArgb|$durMs|$timeBucket';
       if (sig == _lastWidgetSignature) return;
       _lastWidgetSignature = sig;
 
@@ -1058,6 +1089,8 @@ class OpenAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await HomeWidget.saveWidgetData<int>('widget_seed', _themeSeedArgb);
       await HomeWidget.saveWidgetData<int>('widget_accent', _themeAccentArgb);
       await HomeWidget.saveWidgetData<int>('widget_progress', progress);
+      await HomeWidget.saveWidgetData<int>('widget_pos_ms', posMs);
+      await HomeWidget.saveWidgetData<int>('widget_dur_ms', durMs);
 
       await HomeWidget.updateWidget(androidName: 'NowPlayingWidget');
       await HomeWidget.updateWidget(androidName: 'NowPlayingLargeWidget');

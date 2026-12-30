@@ -459,6 +459,8 @@ class AppearanceEditorScreen extends ConsumerWidget {
                       WidgetStyle.artworkCard => 'Обои трека',
                       WidgetStyle.glassCompact => 'Стекло',
                       WidgetStyle.minimalDark => 'Минимализм',
+                      WidgetStyle.iosCard => 'iOS Карточка',
+                      WidgetStyle.splitCover => 'Split (WidgetPod)',
                     };
                     return ChoiceChip(
                       label: Text(label),
@@ -467,6 +469,16 @@ class AppearanceEditorScreen extends ConsumerWidget {
                     );
                   }).toList(),
                 ),
+                if (cfg.widgetStyle == WidgetStyle.iosCard ||
+                    cfg.widgetStyle == WidgetStyle.splitCover) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Макет лучше всего раскрывается на большом виджете «OpenPlayer (Большой)» (4×2). Цвет фона автоматически подстраивается под обложку.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 _SliderRow(
                   label: 'Непрозрачность виджета',
@@ -860,6 +872,280 @@ class _WidgetPreviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final opacity = cfg.widgetOpacity.clamp(0.25, 1.0);
+    final previewTitle = track?.title ?? 'Название трека';
+    final previewArtist = track?.artist ?? 'Исполнитель';
+
+    if (cfg.widgetStyle == WidgetStyle.splitCover) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Container(
+          height: 152,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 46,
+                child: track != null
+                    ? CoverArt(
+                        track: track!,
+                        size: 152,
+                        borderRadius: 0,
+                        elevation: 0,
+                      )
+                    : Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [cfg.seed, cfg.accent],
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.music_note_rounded,
+                          color: Colors.white,
+                          size: 46,
+                        ),
+                      ),
+              ),
+              Expanded(
+                flex: 54,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color.lerp(cfg.seed, const Color(0xFF4A3D36), 0.55)!
+                            .withValues(alpha: opacity),
+                        Color.lerp(cfg.accent, const Color(0xFF2B221E), 0.65)!
+                            .withValues(alpha: opacity),
+                      ],
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (cfg.widgetShowFavorite)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Icon(
+                                track?.favorite == true
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                size: 16,
+                                color: Colors.white.withValues(alpha: 0.86),
+                              ),
+                            ),
+                          Icon(
+                            Icons.music_note_rounded,
+                            size: 16,
+                            color: Colors.white.withValues(alpha: 0.88),
+                          ),
+                        ],
+                      ),
+                      const Spacer(),
+                      Text(
+                        previewTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          height: 1.15,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        previewArtist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.78),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      const Spacer(),
+                      const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.fast_rewind_rounded,
+                              color: Colors.white, size: 22),
+                          SizedBox(width: 14),
+                          Icon(Icons.pause_rounded,
+                              color: Colors.white, size: 28),
+                          SizedBox(width: 14),
+                          Icon(Icons.fast_forward_rounded,
+                              color: Colors.white, size: 22),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (cfg.widgetStyle == WidgetStyle.iosCard) {
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color.lerp(cfg.seed, const Color(0xFFB45309), 0.35)!
+                  .withValues(alpha: opacity),
+              Color.lerp(cfg.accent, const Color(0xFF78350F), 0.55)!
+                  .withValues(alpha: opacity),
+            ],
+          ),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                if (track != null)
+                  CoverArt(
+                    track: track!,
+                    size: 68,
+                    borderRadius: 12,
+                    elevation: 2,
+                  )
+                else
+                  Container(
+                    width: 68,
+                    height: 68,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      gradient: LinearGradient(
+                        colors: [cfg.seed, cfg.accent],
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.graphic_eq_rounded,
+                      color: Colors.white,
+                      size: 30,
+                    ),
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (cfg.widgetShowFavorite)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Icon(
+                                track?.favorite == true
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                size: 15,
+                                color: Colors.white.withValues(alpha: 0.86),
+                              ),
+                            ),
+                          Icon(
+                            Icons.music_note_rounded,
+                            size: 15,
+                            color: Colors.white.withValues(alpha: 0.88),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        previewTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                      Text(
+                        previewArtist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.82),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.fast_rewind_rounded,
+                              color: Colors.white, size: 22),
+                          SizedBox(width: 16),
+                          Icon(Icons.pause_rounded,
+                              color: Colors.white, size: 26),
+                          SizedBox(width: 16),
+                          Icon(Icons.fast_forward_rounded,
+                              color: Colors.white, size: 22),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text(
+                  '1:21',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.82),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: 0.48,
+                      minHeight: 4,
+                      color: Colors.white,
+                      backgroundColor: Colors.white.withValues(alpha: 0.3),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '-1:27',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.82),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
     final isArtwork = cfg.widgetStyle == WidgetStyle.artworkCard;
     final isMinimal = cfg.widgetStyle == WidgetStyle.minimalDark;
 
@@ -921,7 +1207,7 @@ class _WidgetPreviewCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  track?.title ?? 'Название трека',
+                  previewTitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -931,7 +1217,7 @@ class _WidgetPreviewCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  track?.artist ?? 'Исполнитель',
+                  previewArtist,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(

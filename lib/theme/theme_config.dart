@@ -25,7 +25,7 @@ enum VisualizerStyle { bars, wave, circle }
 
 enum NoCoverStyle { wallpaperOrGradient, gradient, solid, icon }
 
-enum WidgetStyle { artworkCard, glassCompact, minimalDark }
+enum WidgetStyle { artworkCard, glassCompact, minimalDark, iosCard, splitCover }
 
 @immutable
 class ThemeConfig {
